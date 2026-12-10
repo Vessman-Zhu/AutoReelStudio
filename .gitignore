@@ -1,0 +1,16 @@
+# Dependencies & Build Outputs
+node_modules/
+dist/
+dist-electron/
+release/
+
+# Generated videos, media caches & local browser login profiles/cookies
+output/
+data/
+
+# Secrets & Logs
+.env
+.env.*
+*.log
+.DS_Store
+Thumbs.db
