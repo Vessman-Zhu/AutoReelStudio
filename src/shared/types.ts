@@ -47,6 +47,8 @@ export interface SceneItem {
   videoPath?: string;         // 真实动态 HD MP4 本地路径
   videoUrl?: string;          // 供 Remotion <OffthreadVideo> 播放的本地流 URL
   videoStartSec?: number;     // 裁剪起点秒数，精准取镜头最精彩片段
+  clipDurationSec?: number;   // 解析出的真实 MP4 时长（防止短片定格！）
+  videoFlipX?: boolean;       // 极端兜底镜像防重标记
   imagePath?: string;         // 备用/自定义静态原画路径
   imageUrl?: string;
   audioPath?: string;
@@ -75,6 +77,7 @@ export interface VideoStoryboard {
   sfxBoomUrl?: string;
   sfxWhooshPath?: string;
   sfxWhooshUrl?: string;
+  batchNumber?: number;       // 同一选题的第几批次（驱动跨批次文案/调色/配乐差异化）
   scenes: SceneItem[];
 }
 

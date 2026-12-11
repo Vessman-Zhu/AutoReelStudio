@@ -3,6 +3,7 @@ import path from 'path';
 import os from 'os';
 import type {
   AppSettings,
+  PillarId,
   PlatformAccountStatus,
   PlatformId,
   ScheduleConfig,
@@ -10,9 +11,20 @@ import type {
   VideoProject,
 } from '../../shared/types';
 
+export interface MediaUsageRecord {
+  mediaId: string;
+  pillar: PillarId;
+  topic: string;
+  projectId: string;
+  usedAt: string;
+}
+
 interface DatabaseSchema {
   projects: VideoProject[];
   usedTopics: string[];
+  usedMediaHistory: MediaUsageRecord[];       // 全局跨视频、跨批次已用视频素材台账
+  pillarBgmCursor: Record<PillarId, number>;  // 赛道多首电影原声轮换指针
+  topicBatchCount: Record<string, number>;    // 同一选题已生成批次数（Batch #1, #2, #3...）
   cachedTopics: TopicCandidate[];
   schedule: ScheduleConfig;
   settings: AppSettings;
@@ -50,6 +62,13 @@ function createDefaultDb(): DatabaseSchema {
   return {
     projects: [],
     usedTopics: [],
+    usedMediaHistory: [],
+    pillarBgmCursor: {
+      'west-insight': 0,
+      'huaxia-history': 0,
+      'china-tech': 0,
+    },
+    topicBatchCount: {},
     cachedTopics: [],
     schedule: {
       enabled: false,
@@ -74,7 +93,7 @@ function createDefaultDb(): DatabaseSchema {
       enableFluxAI: false,
       renderBothRatios: true,
       generateComicStrip: false,
-      updateFeedUrl: 'http://127.0.0.1:8787',
+      updateFeedUrl: 'https://github.com/Vessman-Zhu/AutoReelStudio/releases/latest/download',
       autoCheckUpdates: true,
     },
     accounts: {
@@ -115,6 +134,9 @@ class LocalStore {
       return {
         ...defaults,
         ...parsed,
+        usedMediaHistory: Array.isArray(parsed.usedMediaHistory) ? parsed.usedMediaHistory : [],
+        pillarBgmCursor: { ...defaults.pillarBgmCursor, ...(parsed.pillarBgmCursor ?? {}) },
+        topicBatchCount: { ...(parsed.topicBatchCount ?? {}) },
         schedule: { ...defaults.schedule, ...(parsed.schedule ?? {}) },
         settings: { ...defaults.settings, ...(parsed.settings ?? {}) },
         accounts: {
@@ -196,6 +218,70 @@ class LocalStore {
       this.data.usedTopics.push(normalized);
       this.persist();
     }
+  }
+
+  /**
+   * 为同一选题递增批次编号（第 1 批、第 2 批、第 3 批...），确保跨批次文案/视角/配乐均不雷同
+   */
+  nextBatchForTopic(topic: string): number {
+    const key = topic.trim().toLowerCase();
+    const next = (this.data.topicBatchCount[key] ?? 0) + 1;
+    this.data.topicBatchCount[key] = next;
+    this.persist();
+    return next;
+  }
+
+  /**
+   * 获取全局已使用的所有视频素材 ID（跨赛道、跨选题、跨批次严格排重）
+   */
+  getUsedMediaIds(pillar?: PillarId, topic?: string): {
+    allUsed: Set<string>;
+    pillarUsed: Set<string>;
+    topicUsed: Set<string>;
+  } {
+    const allUsed = new Set<string>();
+    const pillarUsed = new Set<string>();
+    const topicUsed = new Set<string>();
+    const normTopic = topic?.trim().toLowerCase();
+
+    for (const rec of this.data.usedMediaHistory) {
+      allUsed.add(rec.mediaId);
+      if (pillar && rec.pillar === pillar) pillarUsed.add(rec.mediaId);
+      if (normTopic && rec.topic.trim().toLowerCase() === normTopic) topicUsed.add(rec.mediaId);
+    }
+    // 兼容历史项目里已保存但尚未入账的 videoPath
+    for (const proj of this.data.projects) {
+      const pTopic = proj.topic.trim().toLowerCase();
+      for (const s of proj.storyboard.scenes) {
+        if (!s.videoPath) continue;
+        const base = path.basename(s.videoPath);
+        allUsed.add(base);
+        if (pillar && proj.templateId === pillar) pillarUsed.add(base);
+        if (normTopic && pTopic === normTopic) topicUsed.add(base);
+      }
+    }
+    return { allUsed, pillarUsed, topicUsed };
+  }
+
+  recordMediaUsage(records: MediaUsageRecord[]): void {
+    if (records.length === 0) return;
+    this.data.usedMediaHistory.push(...records);
+    // 保留最近 3000 条使用记录，足够支撑数百条视频严格零重复
+    if (this.data.usedMediaHistory.length > 3000) {
+      this.data.usedMediaHistory = this.data.usedMediaHistory.slice(-3000);
+    }
+    this.persist();
+  }
+
+  /**
+   * 轮换获取当前赛道的下一首电影原声索引（防止连续视频或同选题多批次撞 BGM）
+   */
+  nextBgmCursor(pillar: PillarId, poolLength: number): number {
+    if (poolLength <= 1) return 0;
+    const current = this.data.pillarBgmCursor[pillar] ?? 0;
+    this.data.pillarBgmCursor[pillar] = (current + 1) % poolLength;
+    this.persist();
+    return current % poolLength;
   }
 
   getCachedTopics(): TopicCandidate[] {

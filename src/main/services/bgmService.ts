@@ -1,32 +1,36 @@
 import fs from 'fs';
 import path from 'path';
 import type { PillarId } from '../../shared/types';
+import { store } from '../store/db';
 
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
 
 /**
- * 经本机实测 HTTP 200 验证的 Mixkit 影视级情绪精准原声曲库（彻底替代随机盲搜）
- * - huaxia-history: 宏大史诗管弦 (Mixkit Epic #322)
- * - china-tech:     燃向现代电影原声 (Mixkit Cinematic #614)
- * - west-insight:   冷峻悬疑纪实原声 (Mixkit Dramatic #493)
+ * 经本机实测 HTTP 200 验证的多曲目影视级电影原声轮换池
+ * 每个赛道自动轮换不同曲目，确保相邻视频和同选题多批次配乐不重样！
  */
-const CURATED_MIXKIT_SCORES: Record<PillarId, string[]> = {
+const CURATED_MIXKIT_SCORE_POOLS: Record<PillarId, string[]> = {
   'huaxia-history': [
     'https://assets.mixkit.co/music/322/322.mp3',
-    'https://assets.mixkit.co/music/614/614.mp3',
+    'https://assets.mixkit.co/music/676/676.mp3',
+    'https://assets.mixkit.co/music/184/184.mp3',
+    'https://assets.mixkit.co/music/671/671.mp3',
   ],
   'china-tech': [
     'https://assets.mixkit.co/music/614/614.mp3',
     'https://assets.mixkit.co/music/871/871.mp3',
+    'https://assets.mixkit.co/music/188/188.mp3',
+    'https://assets.mixkit.co/music/676/676.mp3',
   ],
   'west-insight': [
     'https://assets.mixkit.co/music/493/493.mp3',
-    'https://assets.mixkit.co/music/614/614.mp3',
+    'https://assets.mixkit.co/music/671/671.mp3',
+    'https://assets.mixkit.co/music/184/184.mp3',
+    'https://assets.mixkit.co/music/871/871.mp3',
   ],
 };
 
-// 经实测 HTTP 200 的好莱坞低频冲击音效 & 转场 Whoosh 音效
 const SFX_URLS = {
   boom: 'https://assets.mixkit.co/active_storage/sfx/1492/1492-preview.mp3',
   whoosh: 'https://assets.mixkit.co/active_storage/sfx/1143/1143-preview.mp3',
@@ -89,7 +93,10 @@ function synthesizeFallbackSubDrone(mood: PillarId, filePath: string, durationSe
       Math.sin(2 * Math.PI * root * 1.5 * t) * 0.22;
     const beatPos = t % 2.0;
     if (beatPos < 0.28) {
-      raw += Math.sin(2 * Math.PI * (85 * Math.exp(-beatPos * 5) + 38) * beatPos) * Math.exp(-beatPos * 12) * 0.38;
+      raw +=
+        Math.sin(2 * Math.PI * (85 * Math.exp(-beatPos * 5) + 38) * beatPos) *
+        Math.exp(-beatPos * 12) *
+        0.38;
     }
     lp += 0.08 * (raw - lp);
     const val = Math.max(-1, Math.min(1, lp * 0.65));
@@ -105,12 +112,17 @@ export async function ensureCinemaAudioPack(
 ): Promise<{ bgmPath: string; sfxBoomPath?: string; sfxWhooshPath?: string }> {
   fs.mkdirSync(outDir, { recursive: true });
 
-  // 1. 情绪精准匹配的 Mixkit 影视原声 MP3
+  const pool = CURATED_MIXKIT_SCORE_POOLS[mood] ?? CURATED_MIXKIT_SCORE_POOLS['china-tech'];
+  const startIdx = store.nextBgmCursor(mood, pool.length);
+
   let bgmPath: string | null = null;
-  const scoreUrls = CURATED_MIXKIT_SCORES[mood] ?? CURATED_MIXKIT_SCORES['china-tech'];
-  for (let i = 0; i < scoreUrls.length; i++) {
-    const target = path.join(outDir, `mixkit_score_${mood}_${i}.mp3`);
-    bgmPath = await downloadAudioIfMissing(scoreUrls[i], target);
+  for (let offset = 0; offset < pool.length; offset++) {
+    const idx = (startIdx + offset) % pool.length;
+    const url = pool[idx];
+    const idMatch = url.match(/\/(\d+)\.mp3/);
+    const trackId = idMatch ? idMatch[1] : String(idx);
+    const target = path.join(outDir, `mixkit_score_${trackId}.mp3`);
+    bgmPath = await downloadAudioIfMissing(url, target);
     if (bgmPath) break;
   }
 
@@ -119,7 +131,6 @@ export async function ensureCinemaAudioPack(
     bgmPath = fs.existsSync(fallback) ? fallback : synthesizeFallbackSubDrone(mood, fallback, 65);
   }
 
-  // 2. 好莱坞片头低频冲击音效 + 转场 Whoosh 音效
   const [sfxBoomPath, sfxWhooshPath] = await Promise.all([
     downloadAudioIfMissing(SFX_URLS.boom, path.join(outDir, 'sfx_cinema_boom.mp3')),
     downloadAudioIfMissing(SFX_URLS.whoosh, path.join(outDir, 'sfx_cinema_whoosh.mp3')),

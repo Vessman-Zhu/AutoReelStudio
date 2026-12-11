@@ -1,43 +1,173 @@
 import fs from 'fs';
 import path from 'path';
 import type { PillarId, SceneItem, VisualStyle } from '../../shared/types';
-import { store } from '../store/db';
+import { store, type MediaUsageRecord } from '../store/db';
 
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
-const COMPLIANT_UA = 'AutoReelStudio/3.0 (https://localhost; cinema-documentary-creator)';
+const COMPLIANT_UA = 'AutoReelStudio/3.2 (https://localhost; cinema-documentary-creator)';
 
-// 经本机实测 100% 连通的 Mixkit 分类动态高清视频池（兜底保证永不空镜）
-const PILLAR_VIDEO_FALLBACK_CATEGORIES: Record<PillarId, string[]> = {
-  'huaxia-history': ['china', 'chinese', 'temple', 'mountain', 'sunset', 'river', 'architecture', 'clouds'],
-  'china-tech': ['technology', 'train', 'space', 'bridge', 'china', 'city', 'aerial', 'night'],
-  'west-insight': ['new-york', 'factory', 'tokyo', 'traffic', 'city', 'construction', 'rain', 'night'],
+// 经实测连通的大容量多分类动态视频池（每个赛道 18+ 细分关键词 × 多页分页 = 数百条不重复实拍素材）
+const PILLAR_EXPANDED_CATEGORIES: Record<PillarId, string[]> = {
+  'huaxia-history': [
+    'china',
+    'chinese',
+    'temple',
+    'river',
+    'mountain',
+    'sunset',
+    'clouds',
+    'sunrise',
+    'forest',
+    'architecture',
+    'water',
+    'sky',
+    'lantern',
+    'fire',
+    'fog',
+    'lake',
+    'nature',
+    'night',
+  ],
+  'china-tech': [
+    'technology',
+    'server',
+    'robot',
+    'solar',
+    'train',
+    'space',
+    'bridge',
+    'china',
+    'city',
+    'aerial',
+    'night',
+    'light',
+    'building',
+    'highway',
+    'office',
+    'future',
+    'sky',
+    'stars',
+  ],
+  'west-insight': [
+    'new-york',
+    'factory',
+    'tokyo',
+    'construction',
+    'rain',
+    'office',
+    'london',
+    'traffic',
+    'city',
+    'night',
+    'street',
+    'building',
+    'industrial',
+    'clouds',
+    'crowd',
+    'bridge',
+    'money',
+    'work',
+  ],
 };
 
-// 内存缓存每个 Mixkit 关键词页抓到的 MP4 列表，极大加速多镜连续检索
-const mixkitKeywordCache = new Map<string, string[]>();
+// 缓存 Mixkit 每页抓取到的 MP4 链接，避免重复抓取网页
+const mixkitPageCache = new Map<string, string[]>();
 
-async function searchMixkitVideos(keyword: string): Promise<string[]> {
+function shuffleArray<T>(arr: T[]): T[] {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+/**
+ * 纯 Node.js 解析 MP4 二进制 mvhd 盒获取精确时长（秒），彻底根治短素材末尾画面定格！
+ */
+export function measureMp4DurationSeconds(filePath: string): number {
+  try {
+    const stat = fs.statSync(filePath);
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      // moov/mvhd 通常在文件头部或尾部，读取头 256KB 和尾 256KB 进行搜索
+      const scanSize = Math.min(stat.size, 262144);
+      const chunks: Buffer[] = [];
+      const head = Buffer.alloc(scanSize);
+      fs.readSync(fd, head, 0, scanSize, 0);
+      chunks.push(head);
+      if (stat.size > scanSize) {
+        const tailStart = Math.max(0, stat.size - scanSize);
+        const tail = Buffer.alloc(stat.size - tailStart);
+        fs.readSync(fd, tail, 0, tail.length, tailStart);
+        chunks.push(tail);
+      }
+
+      const mvhdTag = Buffer.from('mvhd', 'ascii');
+      for (const buf of chunks) {
+        const idx = buf.indexOf(mvhdTag);
+        if (idx >= 4 && idx + 24 <= buf.length) {
+          const version = buf[idx + 4];
+          if (version === 0 && idx + 24 <= buf.length) {
+            const timescale = buf.readUInt32BE(idx + 16);
+            const duration = buf.readUInt32BE(idx + 20);
+            if (timescale > 0 && duration > 0) {
+              const sec = duration / timescale;
+              if (sec >= 1 && sec <= 600) return Number(sec.toFixed(2));
+            }
+          } else if (version === 1 && idx + 36 <= buf.length) {
+            const timescale = buf.readUInt32BE(idx + 24);
+            const duration = Number(buf.readBigUInt64BE(idx + 28));
+            if (timescale > 0 && duration > 0) {
+              const sec = duration / timescale;
+              if (sec >= 1 && sec <= 600) return Number(sec.toFixed(2));
+            }
+          }
+        }
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    // ignore
+  }
+  return 10;
+}
+
+function getMixkitMediaId(mp4Url: string): string {
+  const m = mp4Url.match(/\/(\d+)-720\.mp4/);
+  return m ? `mixkit_${m[1]}_720.mp4` : path.basename(mp4Url);
+}
+
+async function searchMixkitVideosPage(keyword: string, page = 1): Promise<string[]> {
   const slug = keyword
     .toLowerCase()
     .trim()
     .replace(/[^a-z0-9\s-]/g, '')
     .replace(/\s+/g, '-');
   if (!slug) return [];
-  if (mixkitKeywordCache.has(slug)) {
-    return mixkitKeywordCache.get(slug)!;
+
+  const cacheKey = `${slug}::p${page}`;
+  if (mixkitPageCache.has(cacheKey)) {
+    return mixkitPageCache.get(cacheKey)!;
   }
 
   try {
+    const url =
+      page <= 1
+        ? `https://mixkit.co/free-stock-video/${encodeURIComponent(slug)}/`
+        : `https://mixkit.co/free-stock-video/${encodeURIComponent(slug)}/?page=${page}`;
+
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10000);
-    const res = await fetch(`https://mixkit.co/free-stock-video/${encodeURIComponent(slug)}/`, {
+    const timer = setTimeout(() => controller.abort(), 9000);
+    const res = await fetch(url, {
       headers: { 'User-Agent': BROWSER_UA },
       signal: controller.signal,
     });
     clearTimeout(timer);
     if (!res.ok) {
-      mixkitKeywordCache.set(slug, []);
+      mixkitPageCache.set(cacheKey, []);
       return [];
     }
     const html = await res.text();
@@ -48,82 +178,15 @@ async function searchMixkitVideos(keyword: string): Promise<string[]> {
         )
       ),
     ];
-    mixkitKeywordCache.set(slug, matches);
+    mixkitPageCache.set(cacheKey, matches);
     return matches;
   } catch {
     return [];
   }
 }
 
-/**
- * NASA 官方免费超清动态航天视频流检索（真实火箭点火、空间站在轨、地球弧线延时 MP4）
- */
-async function fetchNasaVideoClip(
-  query: string,
-  cacheDir: string,
-  usedUrls: Set<string>
-): Promise<string | null> {
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10000);
-    const res = await fetch(
-      `https://images-api.nasa.gov/search?q=${encodeURIComponent(query)}&media_type=video&page_size=6`,
-      { headers: { 'User-Agent': COMPLIANT_UA }, signal: controller.signal }
-    );
-    clearTimeout(timer);
-    if (!res.ok) return null;
-
-    const json = (await res.json()) as {
-      collection?: { items?: Array<{ href?: string; data?: Array<{ nasa_id?: string }> }> };
-    };
-
-    for (const item of json.collection?.items ?? []) {
-      const nasaId = item.data?.[0]?.nasa_id;
-      if (!item.href || !nasaId) continue;
-
-      const manifestRes = await fetch(item.href, { headers: { 'User-Agent': COMPLIANT_UA } });
-      if (!manifestRes.ok) continue;
-      const assets = (await manifestRes.json()) as string[];
-      // 优先选择体积适中、加载极快的 medium/mobile 720p mp4
-      const mp4Url =
-        assets.find((u) => u.endsWith('~medium.mp4')) ||
-        assets.find((u) => u.endsWith('~mobile.mp4')) ||
-        assets.find((u) => u.endsWith('.mp4'));
-      if (!mp4Url || usedUrls.has(mp4Url)) continue;
-
-      const safeName = `nasa_${nasaId.replace(/[^a-zA-Z0-9_-]/g, '_')}.mp4`;
-      const localPath = path.join(cacheDir, safeName);
-
-      if (fs.existsSync(localPath) && fs.statSync(localPath).size > 80_000) {
-        usedUrls.add(mp4Url);
-        return localPath;
-      }
-
-      const dlCtrl = new AbortController();
-      const dlTimer = setTimeout(() => dlCtrl.abort(), 30000);
-      const dlRes = await fetch(mp4Url, {
-        headers: { 'User-Agent': COMPLIANT_UA },
-        signal: dlCtrl.signal,
-      });
-      clearTimeout(dlTimer);
-      if (!dlRes.ok) continue;
-
-      const buf = Buffer.from(await dlRes.arrayBuffer());
-      if (buf.length < 80_000 || buf.length > 35_000_000) continue;
-
-      fs.writeFileSync(localPath, buf);
-      usedUrls.add(mp4Url);
-      return localPath;
-    }
-  } catch {
-    // fallback to Mixkit
-  }
-  return null;
-}
-
 async function downloadMixkitClip(mp4Url: string, cacheDir: string): Promise<string | null> {
-  const idMatch = mp4Url.match(/\/(\d+)-720\.mp4/);
-  const fileName = idMatch ? `mixkit_${idMatch[1]}_720.mp4` : `mixkit_${Date.now()}.mp4`;
+  const fileName = getMixkitMediaId(mp4Url);
   const localPath = path.join(cacheDir, fileName);
 
   if (fs.existsSync(localPath) && fs.statSync(localPath).size > 80_000) {
@@ -150,6 +213,176 @@ async function downloadMixkitClip(mp4Url: string, cacheDir: string): Promise<str
   }
 }
 
+// 严格过滤 NASA 发布会、人物采访、演讲讲话类出戏视频，只保留纯视觉空镜/发射/轨道/延时大片
+const NASA_TALKING_HEAD_FILTER =
+  /speak|speech|interview|symposium|briefing|press|remarks|panel|lecture|asknasa|podcast|town.?hall|conference|hearing|testimony|administrator|director|postreview|honeycutt|meet_|profile|commentary|explainer/i;
+
+/**
+ * NASA 官方免费超清动态航天视频流（支持多页随机化 + 全局严格排重 + 过滤采访演讲镜头）
+ */
+async function fetchUnusedNasaVideoClip(
+  query: string,
+  cacheDir: string,
+  excludedIds: Set<string>,
+  batchNumber: number
+): Promise<{ localPath: string; mediaId: string } | null> {
+  const pages = [((batchNumber - 1) % 5) + 1, (batchNumber % 5) + 1, ((batchNumber + 1) % 5) + 1];
+
+  for (const page of pages) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 10000);
+      const res = await fetch(
+        `https://images-api.nasa.gov/search?q=${encodeURIComponent(query)}&media_type=video&page=${page}&page_size=15`,
+        { headers: { 'User-Agent': COMPLIANT_UA }, signal: controller.signal }
+      );
+      clearTimeout(timer);
+      if (!res.ok) continue;
+
+      const json = (await res.json()) as {
+        collection?: {
+          items?: Array<{
+            href?: string;
+            data?: Array<{ nasa_id?: string; title?: string; description?: string }>;
+          }>;
+        };
+      };
+      const items = shuffleArray(json.collection?.items ?? []);
+
+      let checked = 0;
+      for (const item of items) {
+        if (checked >= 5) break;
+        const meta = item.data?.[0];
+        const nasaId = meta?.nasa_id;
+        if (!item.href || !nasaId) continue;
+
+        // 过滤人物讲话/采访/发布会，避免出戏
+        const metaText = `${nasaId} ${meta?.title ?? ''}`;
+        if (NASA_TALKING_HEAD_FILTER.test(metaText)) continue;
+
+        const mediaId = `nasa_${nasaId.replace(/[^a-zA-Z0-9_-]/g, '_')}.mp4`;
+        if (excludedIds.has(mediaId)) continue;
+        checked++;
+
+        const localPath = path.join(cacheDir, mediaId);
+        if (fs.existsSync(localPath) && fs.statSync(localPath).size > 80_000) {
+          return { localPath, mediaId };
+        }
+
+        const mCtrl = new AbortController();
+        const mTimer = setTimeout(() => mCtrl.abort(), 7000);
+        const manifestRes = await fetch(item.href, {
+          headers: { 'User-Agent': COMPLIANT_UA },
+          signal: mCtrl.signal,
+        });
+        clearTimeout(mTimer);
+        if (!manifestRes.ok) continue;
+        const assets = (await manifestRes.json()) as string[];
+        const mp4Url =
+          assets.find((u) => u.endsWith('~mobile.mp4')) ||
+          assets.find((u) => u.endsWith('~medium.mp4')) ||
+          assets.find((u) => u.endsWith('~small.mp4')) ||
+          assets.find((u) => u.endsWith('.mp4'));
+        if (!mp4Url) continue;
+
+        const dlCtrl = new AbortController();
+        const dlTimer = setTimeout(() => dlCtrl.abort(), 18000);
+        const dlRes = await fetch(mp4Url, {
+          headers: { 'User-Agent': COMPLIANT_UA },
+          signal: dlCtrl.signal,
+        });
+        clearTimeout(dlTimer);
+        if (!dlRes.ok) continue;
+
+        const buf = Buffer.from(await dlRes.arrayBuffer());
+        if (buf.length < 80_000 || buf.length > 25_000_000) continue;
+
+        fs.writeFileSync(localPath, buf);
+        return { localPath, mediaId };
+      }
+    } catch {
+      // try next page
+    }
+  }
+  return null;
+}
+
+/**
+ * 无限扩容兜底：Wikimedia Commons 真实动态纪录片视频库（WebM/MP4，数千条免费高清实拍）
+ */
+async function fetchUnusedWikimediaVideoClip(
+  query: string,
+  cacheDir: string,
+  excludedIds: Set<string>
+): Promise<{ localPath: string; mediaId: string } | null> {
+  try {
+    const apiUrl = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(
+      `${query} filetype:video`
+    )}&gsrnamespace=6&gsrlimit=12&prop=imageinfo&iiprop=url|size|mime&format=json`;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    const res = await fetch(apiUrl, {
+      headers: { 'User-Agent': COMPLIANT_UA },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+
+    const json = (await res.json()) as {
+      query?: {
+        pages?: Record<
+          string,
+          {
+            pageid?: number;
+            title?: string;
+            imageinfo?: Array<{ url?: string; size?: number; mime?: string }>;
+          }
+        >;
+      };
+    };
+
+    const pages = shuffleArray(Object.values(json.query?.pages ?? {}));
+    for (const p of pages) {
+      const info = p.imageinfo?.[0];
+      if (!info?.url || !info.size) continue;
+      if (info.size < 400_000 || info.size > 28_000_000) continue;
+      const ext = info.url.toLowerCase().endsWith('.mp4')
+        ? '.mp4'
+        : info.url.toLowerCase().endsWith('.webm')
+        ? '.webm'
+        : '';
+      if (!ext) continue;
+
+      const mediaId = `wiki_${p.pageid ?? Date.now()}${ext}`;
+      if (excludedIds.has(mediaId)) continue;
+
+      const localPath = path.join(cacheDir, mediaId);
+      if (fs.existsSync(localPath) && fs.statSync(localPath).size > 200_000) {
+        return { localPath, mediaId };
+      }
+
+      const dlCtrl = new AbortController();
+      const dlTimer = setTimeout(() => dlCtrl.abort(), 28000);
+      const dlRes = await fetch(info.url, {
+        headers: { 'User-Agent': COMPLIANT_UA },
+        signal: dlCtrl.signal,
+      });
+      clearTimeout(dlTimer);
+      if (!dlRes.ok) continue;
+
+      const buf = Buffer.from(await dlRes.arrayBuffer());
+      if (buf.length < 200_000) continue;
+
+      fs.writeFileSync(localPath, buf);
+      return { localPath, mediaId };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
 export async function checkFluxHealth(): Promise<boolean> {
   try {
     const controller = new AbortController();
@@ -166,82 +399,135 @@ export async function checkFluxHealth(): Promise<boolean> {
 }
 
 /**
- * 3.0 真动态电影素材引擎：为每个 3~5 秒快切镜头精准匹配 1 条不重复的真实高清动态 MP4 实拍流
+ * 3.2 全球持久化零重复动态视频引擎：
+ * - 同赛道不同选题：严格 0 重复素材
+ * - 同选题不同批次：严格 0 重复素材
+ * - 每镜自动解析真实 MP4 时长，计算防定格安全裁剪起点
  */
 export async function generateSceneVisuals(params: {
   scenes: SceneItem[];
   pillar: PillarId;
   visualStyle: VisualStyle;
   outDir: string;
+  topic?: string;
+  projectId?: string;
+  batchNumber?: number;
   onProgress?: (completed: number, total: number, detail: string) => void;
 }): Promise<{ scenes: SceneItem[]; videoShotCount: number; imageFallbackCount: number }> {
   fs.mkdirSync(params.outDir, { recursive: true });
   const sharedVideoCache = path.join(store.getSettings().outputDir, '_video_cache');
   fs.mkdirSync(sharedVideoCache, { recursive: true });
 
+  const topic = params.topic ?? '';
+  const projectId = params.projectId ?? `proj_${Date.now()}`;
+  const batchNumber = params.batchNumber ?? 1;
+
+  // 加载全局跨视频、跨批次已用素材台账（严格禁止与历史任意视频撞车！）
+  const { allUsed } = store.getUsedMediaIds(params.pillar, topic);
+  const excludedIds = new Set<string>(allUsed);
+  const newlyUsedRecords: MediaUsageRecord[] = [];
+
   const updated: SceneItem[] = [];
-  const usedUrls = new Set<string>();
   let videoShotCount = 0;
   let imageFallbackCount = 0;
 
-  const fallbackCategories =
-    PILLAR_VIDEO_FALLBACK_CATEGORIES[params.pillar] ?? PILLAR_VIDEO_FALLBACK_CATEGORIES['china-tech'];
+  // 打乱赛道扩展关键词池，让每个视频与每个批次探索不同分类维度
+  const expandedPool = shuffleArray(
+    PILLAR_EXPANDED_CATEGORIES[params.pillar] ?? PILLAR_EXPANDED_CATEGORIES['china-tech']
+  );
 
   for (let i = 0; i < params.scenes.length; i++) {
     const scene = params.scenes[i];
 
-    // 若用户已在工坊手动导入本地自定义剧照/漫画原画，则尊重用户自定义素材
+    // 若用户已在工坊手动导入本地自定义画面，直接尊重
     if (scene.imagePath && fs.existsSync(scene.imagePath) && fs.statSync(scene.imagePath).size > 12000) {
       imageFallbackCount++;
       updated.push({ ...scene, mediaType: 'image' });
-      params.onProgress?.(i + 1, params.scenes.length, `镜头 ${i + 1}/${params.scenes.length}：自定义高清原画`);
+      params.onProgress?.(i + 1, params.scenes.length, `镜头 ${i + 1}/${params.scenes.length}：自定义本地画面`);
       continue;
     }
 
-    let videoPath: string | null = null;
+    let pickedPath: string | null = null;
+    let pickedMediaId: string | null = null;
     let sourceLabel = '';
 
-    // 1. 航天/太空/火箭镜头优先调度 NASA 官方超清实拍动态视频 MP4
-    const keywords = [...(scene.videoKeywords ?? [])];
-    const spaceKw = keywords.find((k) => /rocket|space|orbit|earth|moon|launch|astronaut/i.test(k));
-    if (params.pillar === 'china-tech' && spaceKw) {
-      videoPath = await fetchNasaVideoClip(spaceKw, sharedVideoCache, usedUrls);
-      if (videoPath) {
-        sourceLabel = `NASA 实拍动态视频 (${spaceKw})`;
+    const shotKeywords = [...(scene.videoKeywords ?? [])];
+
+    // 1. 航天/太空/火箭/地球类镜头优先调度 NASA 多页未用超清动态 MP4
+    const spaceKw = shotKeywords.find((k) =>
+      /rocket|space|orbit|earth|moon|launch|astronaut|satellite|mars/i.test(k)
+    );
+    if (spaceKw) {
+      const nasaHit = await fetchUnusedNasaVideoClip(spaceKw, sharedVideoCache, excludedIds, batchNumber + i);
+      if (nasaHit) {
+        pickedPath = nasaHit.localPath;
+        pickedMediaId = nasaHit.mediaId;
+        sourceLabel = `NASA 独享动态 MP4 (${spaceKw})`;
       }
     }
 
-    // 2. 按当前镜头 1 对 1 语义关键词从 Mixkit 检索真实动态高清 MP4（严格去重，绝不重复同一镜头）
-    if (!videoPath) {
-      const searchQueue = [
-        ...keywords,
-        fallbackCategories[i % fallbackCategories.length],
-        fallbackCategories[(i + 3) % fallbackCategories.length],
-      ];
+    // 2. Mixkit 多关键词 × 智能分页严格筛选全局未用素材
+    if (!pickedPath) {
+      const kwQueue = [...new Set([...shotKeywords, ...expandedPool])].slice(0, 10);
+      for (const kw of kwQueue) {
+        if (pickedPath) break;
+        const page1 = await searchMixkitVideosPage(kw, 1);
+        const pageCandidates: string[] = [...shuffleArray(page1)];
+        // 仅当第 1 页满载（>=5条）且全已被用光时，才去翻第 2 页
+        const unusedP1 = pageCandidates.find((u) => !excludedIds.has(getMixkitMediaId(u)));
+        let chosenUrl = unusedP1;
+        if (!chosenUrl && page1.length >= 5) {
+          const page2 = shuffleArray(await searchMixkitVideosPage(kw, 2));
+          chosenUrl = page2.find((u) => !excludedIds.has(getMixkitMediaId(u)));
+        }
+        if (!chosenUrl) continue;
 
-      for (const kw of searchQueue) {
-        const candidates = await searchMixkitVideos(kw);
-        const pick = candidates.find((u) => !usedUrls.has(u));
-        if (!pick) continue;
-
-        const downloaded = await downloadMixkitClip(pick, sharedVideoCache);
+        const downloaded = await downloadMixkitClip(chosenUrl, sharedVideoCache);
         if (downloaded) {
-          usedUrls.add(pick);
-          videoPath = downloaded;
-          sourceLabel = `高清动态实拍 MP4 (${kw})`;
+          pickedPath = downloaded;
+          pickedMediaId = getMixkitMediaId(chosenUrl);
+          sourceLabel = `Mixkit 独享高清 MP4 (${kw})`;
           break;
         }
       }
     }
 
-    if (videoPath) {
+    // 3. 无限扩容兜底：Wikimedia Commons 真实动态纪录片视频库（永不耗尽、绝不复用旧素材）
+    if (!pickedPath) {
+      const wikiQuery = shotKeywords[0] || expandedPool[i % expandedPool.length] || 'city';
+      const wikiHit = await fetchUnusedWikimediaVideoClip(wikiQuery, sharedVideoCache, excludedIds);
+      if (wikiHit) {
+        pickedPath = wikiHit.localPath;
+        pickedMediaId = wikiHit.mediaId;
+        sourceLabel = `Wikimedia 独享实拍视频 (${wikiQuery})`;
+      }
+    }
+
+    if (pickedPath && pickedMediaId) {
+      excludedIds.add(pickedMediaId);
+      newlyUsedRecords.push({
+        mediaId: pickedMediaId,
+        pillar: params.pillar,
+        topic,
+        projectId,
+        usedAt: new Date().toISOString(),
+      });
+
+      // 解析真实 MP4 时长并计算防定格安全起播点
+      const clipDurationSec = measureMp4DurationSeconds(pickedPath);
+      const neededSec = (scene.durationInSeconds || 4.2) + 0.4;
+      const maxSafeStart = Math.max(0, clipDurationSec - neededSec);
+      const preferredStart = Math.min(1.2, maxSafeStart * 0.4);
+      const videoStartSec = Number(Math.max(0, Math.min(preferredStart, maxSafeStart)).toFixed(2));
+
       videoShotCount++;
       updated.push({
         ...scene,
         mediaType: 'video',
-        videoPath,
-        // 错开开头可能出现的静止淡入，直接切入镜头最有动感的第 1 秒
-        videoStartSec: (i % 3) * 0.8 + 0.5,
+        videoPath: pickedPath,
+        clipDurationSec,
+        videoStartSec,
+        videoFlipX: false,
       });
     } else {
       imageFallbackCount++;
@@ -251,9 +537,12 @@ export async function generateSceneVisuals(params: {
     params.onProgress?.(
       i + 1,
       params.scenes.length,
-      `镜头 ${i + 1}/${params.scenes.length}：${sourceLabel || '动态氛围镜头'}`
+      `镜头 ${i + 1}/${params.scenes.length}：${sourceLabel || '氛围镜头'}`
     );
   }
+
+  // 立即落盘记录本次全部已用素材，保证下一条视频或下一批次绝对 0 重复！
+  store.recordMediaUsage(newlyUsedRecords);
 
   return { scenes: updated, videoShotCount, imageFallbackCount };
 }

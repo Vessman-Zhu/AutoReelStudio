@@ -120,7 +120,7 @@ function buildCinemaSubtitles(text: string, durationSeconds: number): WordTiming
 
   const clauses: string[] = [];
   for (const c of rawClauses) {
-    if (c.length > 18) {
+    if (c.length > 15) {
       const mid = Math.ceil(c.length / 2);
       clauses.push(c.slice(0, mid), c.slice(mid));
     } else {

@@ -10,11 +10,9 @@ interface SubtitleOverlayProps {
 }
 
 /**
- * 院线级无黑框电影字幕：
- * - 华夏历史采用宋体/衬线体 + 暖金微光，致敬《河西走廊》/《国家宝藏》
- * - 当代科技与国际观察采用干净锐利无衬线电影字幕，零臃肿黑框
- * - 抖音 9:16 严格避开底部 370px 文案栏与右侧 130px 按钮区
- * - B站 16:9 精准落于 2.39:1 下方黑边黄金视觉中心
+ * 院线级无黑框电影字幕（居中对称 + 安全区防遮挡 + 防折行）
+ * - 9:16 抖音竖屏：对称边距 left/right=92px、bottom=400px，视觉居中且完全避开右侧点赞栏与底部文案栏
+ * - 16:9 B站横屏：精准置入 2.39:1 下方宽银幕黑边黄金视觉中心
  */
 export const SubtitleOverlay: React.FC<SubtitleOverlayProps> = ({
   scene,
@@ -23,7 +21,7 @@ export const SubtitleOverlay: React.FC<SubtitleOverlayProps> = ({
 }) => {
   const frame = useCurrentFrame();
   const text = getActiveSubtitle(scene, frame);
-  const opacity = interpolate(frame, [0, 8], [0, 1], { extrapolateRight: 'clamp' });
+  const opacity = interpolate(frame, [0, 6], [0, 1], { extrapolateRight: 'clamp' });
 
   const isHistory = pillar === 'huaxia-history';
   const fontFamily = isHistory
@@ -36,10 +34,9 @@ export const SubtitleOverlay: React.FC<SubtitleOverlayProps> = ({
     <div
       style={{
         position: 'absolute',
-        // B站横屏精准置入底部宽银幕黑边内；抖音竖屏位于黄金安全区
-        bottom: isVertical ? 385 : 28,
-        left: isVertical ? 54 : 140,
-        right: isVertical ? 140 : 140,
+        bottom: isVertical ? 400 : 28,
+        left: isVertical ? 92 : 140,
+        right: isVertical ? 92 : 140,
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'center',
@@ -52,15 +49,15 @@ export const SubtitleOverlay: React.FC<SubtitleOverlayProps> = ({
       <div
         style={{
           color,
-          fontSize: isVertical ? 44 : 36,
+          fontSize: isVertical ? 42 : 35,
           fontWeight: isHistory ? 700 : 800,
-          lineHeight: 1.38,
+          lineHeight: 1.36,
           textAlign: 'center',
           letterSpacing: isHistory ? 3 : 1.5,
           fontFamily,
           textShadow:
-            '0 2px 6px rgba(0,0,0,0.98), 0 4px 18px rgba(0,0,0,0.95), 0 0 28px rgba(0,0,0,0.85)',
-          padding: isVertical ? '0 10px' : '0 24px',
+            '0 2px 6px rgba(0,0,0,0.98), 0 4px 18px rgba(0,0,0,0.95), 0 0 28px rgba(0,0,0,0.88)',
+          padding: isVertical ? '0 8px' : '0 24px',
         }}
       >
         {text}

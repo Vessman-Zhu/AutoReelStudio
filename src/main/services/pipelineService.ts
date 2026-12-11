@@ -145,6 +145,9 @@ export async function runProjectRenderPipeline(
         pillar: project.storyboard.templateId,
         visualStyle: project.storyboard.visualStyle,
         outDir: visualDir,
+        topic: project.topic,
+        projectId: project.id,
+        batchNumber: project.storyboard.batchNumber ?? 1,
         onProgress: (done, total, detail) => {
           const pct = 34 + Math.round((done / total) * 18);
           update('GENERATING_VISUALS', pct, detail);

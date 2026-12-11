@@ -1,9 +1,10 @@
 import type { SceneItem, VideoStoryboard } from '../../shared/types';
 
-// 24fps 电影帧率 + 短视频紧凑快切节奏
+// 24fps 电影帧率 + 0.75 秒极速黄金钩子（杜绝前 2 秒静默标题掉粉！）
 export const FPS = 24;
-export const INTRO_FRAMES = Math.round(2.0 * FPS); // 48 frames (2.0s 黄金紧凑开场，绝不拖泥带水)
-export const OUTRO_FRAMES = Math.round(2.0 * FPS); // 48 frames (2.0s 干脆落版)
+export const INTRO_FRAMES = Math.round(1.9 * FPS); // 46 frames 标题叠层
+export const FIRST_SHOT_START = 16;                // 第 16 帧（0.67s）人声立即切入，拉满 3 秒完播率！
+export const OUTRO_FRAMES = Math.round(1.8 * FPS); // 43 frames 干脆落版
 export const TRANSITION_FRAMES = 8;                // 8 帧（0.33s）电影级丝滑叠化快切
 
 export interface SceneTimeline {
@@ -20,7 +21,7 @@ export function computeTimeline(storyboard: VideoStoryboard): {
   totalFrames: number;
   totalDurationSeconds: number;
 } {
-  let cursor = INTRO_FRAMES - 6;
+  let cursor = FIRST_SHOT_START;
   const scenes: SceneTimeline[] = storyboard.scenes.map((scene, index) => {
     const sec = Math.max(2.6, scene.durationInSeconds || 4.0);
     const durationFrames = Math.round(sec * FPS) + (index > 0 ? TRANSITION_FRAMES : 0);

@@ -3,6 +3,7 @@ import {
   AbsoluteFill,
   Audio,
   Img,
+  Loop,
   OffthreadVideo,
   Sequence,
   interpolate,
@@ -15,7 +16,6 @@ import { FPS, TRANSITION_FRAMES, computeTimeline } from '../utils/timing';
 import { CinemaAtmosphere } from '../components/CinemaAtmosphere';
 import { SubtitleOverlay } from '../components/SubtitleOverlay';
 
-// 三大赛道统一电影胶片调色 LUT，让不同来源的动态实拍镜头融为同一部电影的统一影调！
 const LUT_FILTERS: Record<PillarId, string> = {
   'huaxia-history': 'contrast(1.14) saturate(1.16) sepia(0.14) brightness(0.95)',
   'china-tech': 'contrast(1.18) saturate(1.10) brightness(0.94)',
@@ -34,11 +34,11 @@ const MovingCinemaShot: React.FC<{
   visualStyle: VisualStyle;
   durationFrames: number;
   isVertical: boolean;
-}> = ({ scene, pillar, durationFrames, isVertical }) => {
+  batchNumber: number;
+}> = ({ scene, pillar, durationFrames, isVertical, batchNumber }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
 
-  // 8 帧流畅电影叠化快切
   const fadeIn = interpolate(frame, [0, TRANSITION_FRAMES], [0, 1], { extrapolateRight: 'clamp' });
   const fadeOut = interpolate(
     frame,
@@ -48,13 +48,16 @@ const MovingCinemaShot: React.FC<{
   );
   const opacity = Math.min(fadeIn, fadeOut);
 
-  // 动态实拍视频本身已在运动，再叠加细腻微推镜头感（1.02 -> 1.07），让剪辑张力拉满且绝不晕眩
+  // 不同批次微调推进方向与极微色温，提升多批次平台原创度
+  const zoomIn = (batchNumber + (scene.cameraMotion === 'dolly-out' ? 1 : 0)) % 2 === 0;
   const subtleScale =
     scene.mediaType === 'video'
-      ? interpolate(frame, [0, durationFrames], [1.02, 1.07])
+      ? interpolate(frame, [0, durationFrames], zoomIn ? [1.02, 1.07] : [1.07, 1.02])
       : interpolate(frame, [0, durationFrames], [1.03, 1.15]);
 
-  const lut = LUT_FILTERS[pillar] ?? 'contrast(1.14)';
+  const flipX = scene.videoFlipX ? -1 : 1;
+  const hueShift = ((batchNumber - 1) % 3) * 2 - 2; // -2deg, 0deg, +2deg
+  const lut = `${LUT_FILTERS[pillar] ?? 'contrast(1.14)'} hue-rotate(${hueShift}deg)`;
   const accent = ACCENTS[pillar];
   const isHistory = pillar === 'huaxia-history';
   const titleFont = isHistory
@@ -67,24 +70,43 @@ const MovingCinemaShot: React.FC<{
     config: { damping: 20, stiffness: 130 },
   });
 
-  const startFromFrame = Math.max(0, Math.round((scene.videoStartSec ?? 0.5) * FPS));
+  // 防定格计算：基于真实 MP4 mvhd 时长，短于口播时优雅微慢放或无缝循环，绝不在最后一帧僵死！
+  const startSec = Math.max(0, scene.videoStartSec ?? 0);
+  const startFromFrame = Math.round(startSec * FPS);
+  const clipSec = Math.max(3.0, scene.clipDurationSec ?? 10);
+  const playableSec = Math.max(2.0, clipSec - startSec - 0.15);
+  const shotSec = durationFrames / FPS;
+  const playbackRate =
+    playableSec < shotSec && playableSec >= shotSec * 0.76
+      ? Number(Math.max(0.76, playableSec / shotSec).toFixed(2))
+      : 1;
+  const effectivePlayableFrames = Math.max(24, Math.floor((playableSec / playbackRate) * FPS));
+  const needsLoop = effectivePlayableFrames < durationFrames;
+
+  const videoNode = scene.videoUrl ? (
+    <OffthreadVideo
+      muted
+      src={scene.videoUrl}
+      startFrom={startFromFrame}
+      playbackRate={playbackRate}
+      style={{
+        width: '100%',
+        height: '100%',
+        objectFit: 'cover',
+        transform: `scale(${subtleScale * flipX}, ${subtleScale})`,
+        filter: lut,
+      }}
+    />
+  ) : null;
 
   return (
     <AbsoluteFill style={{ opacity, backgroundColor: '#040407' }}>
-      {/* 优先播放真实动态高清 MP4 实拍流（<OffthreadVideo>），真正流动连贯！ */}
-      {scene.videoUrl ? (
-        <OffthreadVideo
-          muted
-          src={scene.videoUrl}
-          startFrom={startFromFrame}
-          style={{
-            width: '100%',
-            height: '100%',
-            objectFit: 'cover',
-            transform: `scale(${subtleScale})`,
-            filter: lut,
-          }}
-        />
+      {videoNode ? (
+        needsLoop ? (
+          <Loop durationInFrames={effectivePlayableFrames}>{videoNode}</Loop>
+        ) : (
+          videoNode
+        )
       ) : scene.imageUrl ? (
         <Img
           src={scene.imageUrl}
@@ -111,7 +133,6 @@ const MovingCinemaShot: React.FC<{
         />
       )}
 
-      {/* 仅在幕首展示克制的电影章节微标 */}
       {scene.chapterTitle && (
         <div
           style={{
@@ -149,7 +170,6 @@ const MovingCinemaShot: React.FC<{
         </div>
       )}
 
-      {/* 极简角落数据锚点 */}
       {scene.dataHighlight && (
         <div
           style={{
@@ -201,22 +221,22 @@ export const CinemaMasterTemplate: React.FC<{ storyboard: VideoStoryboard }> = (
   const isVertical = height > width;
   const timeline = computeTimeline(storyboard);
   const pillar = storyboard.templateId;
+  const batchNumber = storyboard.batchNumber ?? 1;
   const accent = ACCENTS[pillar];
   const isHistory = pillar === 'huaxia-history';
   const heroVideo = storyboard.scenes.find((s) => s.videoUrl)?.videoUrl;
-  const heroImg = storyboard.scenes.find((s) => s.imageUrl)?.imageUrl;
   const titleFont = isHistory
     ? '"STSong", "SimSun", "Noto Serif SC", serif'
     : '"Microsoft YaHei UI", "PingFang SC", sans-serif';
 
-  // 电影配乐自动侧链闪避：片头恢弘开声，口播期间精准压低至 0.13 托底不抢人声，片尾拉起淡出
+  // 电影配乐侧链闪避：开场 0.67s 震撼起声，口播期间精准压低至 0.13 托底不抢人声
   const bgmVolume = (f: number) => {
-    if (f < timeline.introFrames - 6) return 0.36;
+    if (f < 16) return 0.36;
     if (f > timeline.totalFrames - timeline.outroFrames) {
       return interpolate(
         f,
         [timeline.totalFrames - timeline.outroFrames, timeline.totalFrames],
-        [0.34, 0.02],
+        [0.32, 0.02],
         { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' }
       );
     }
@@ -225,123 +245,38 @@ export const CinemaMasterTemplate: React.FC<{ storyboard: VideoStoryboard }> = (
 
   return (
     <AbsoluteFill style={{ backgroundColor: '#040406', overflow: 'hidden' }}>
-      {/* 1. 情绪精准匹配的 Mixkit 影视级原声配乐 */}
       {storyboard.bgmUrl && <Audio src={storyboard.bgmUrl} volume={bgmVolume} loop />}
 
-      {/* 2. 片头好莱坞低频冲击音效 */}
       {storyboard.sfxBoomUrl && (
-        <Sequence from={0} durationInFrames={42}>
-          <Audio src={storyboard.sfxBoomUrl} volume={0.42} />
+        <Sequence from={0} durationInFrames={38}>
+          <Audio src={storyboard.sfxBoomUrl} volume={0.4} />
         </Sequence>
       )}
 
-      {/* 3. 2.0s 紧凑动态片头（底层直接播放真实流动电影画面，绝不静止黑屏） */}
-      <Sequence from={0} durationInFrames={timeline.introFrames}>
-        <AbsoluteFill style={{ backgroundColor: '#040406' }}>
-          {heroVideo ? (
-            <OffthreadVideo
-              muted
-              src={heroVideo}
-              startFrom={12}
-              style={{
-                width: '100%',
-                height: '100%',
-                objectFit: 'cover',
-                filter: 'brightness(0.45) contrast(1.22)',
-              }}
-            />
-          ) : heroImg ? (
-            <Img
-              src={heroImg}
-              style={{
-                width: '100%',
-                height: '100%',
-                objectFit: 'cover',
-                filter: 'brightness(0.42) contrast(1.2)',
-              }}
-            />
-          ) : null}
-
-          <AbsoluteFill
+      {/* 底层开场预垫画面（0~16 帧避免黑屏闪动） */}
+      {heroVideo && (
+        <Sequence from={0} durationInFrames={24}>
+          <OffthreadVideo
+            muted
+            src={heroVideo}
+            startFrom={0}
             style={{
-              justifyContent: 'center',
-              alignItems: 'center',
-              padding: isVertical ? '0 72px' : '0 200px',
-              textAlign: 'center',
-              zIndex: 30,
+              width: '100%',
+              height: '100%',
+              objectFit: 'cover',
+              filter: 'brightness(0.55) contrast(1.2)',
             }}
-          >
-            {(() => {
-              const s = spring({ frame, fps, config: { damping: 16, stiffness: 110 } });
-              const fadeOut = interpolate(
-                frame,
-                [timeline.introFrames - 8, timeline.introFrames],
-                [1, 0],
-                { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' }
-              );
-              return (
-                <div style={{ opacity: s * fadeOut }}>
-                  <div
-                    style={{
-                      display: 'inline-block',
-                      padding: '8px 24px',
-                      border: `1.5px solid ${accent}`,
-                      background: 'rgba(0,0,0,0.6)',
-                      color: '#fde68a',
-                      fontSize: isVertical ? 25 : 21,
-                      fontWeight: 700,
-                      letterSpacing: 6,
-                      marginBottom: 22,
-                      fontFamily: titleFont,
-                    }}
-                  >
-                    {storyboard.coverBadge}
-                  </div>
-                  <div
-                    style={{
-                      fontSize: isVertical ? 74 : 72,
-                      fontWeight: 900,
-                      color: '#ffffff',
-                      lineHeight: 1.22,
-                      letterSpacing: isHistory ? 8 : 3,
-                      fontFamily: titleFont,
-                      textShadow: '0 8px 36px rgba(0,0,0,0.95)',
-                    }}
-                  >
-                    {storyboard.coverTitle || storyboard.title}
-                  </div>
-                  <div
-                    style={{
-                      width: interpolate(s, [0, 1], [0, 240]),
-                      height: 2,
-                      margin: '20px auto',
-                      background: `linear-gradient(90deg, transparent, ${accent}, transparent)`,
-                    }}
-                  />
-                  <div
-                    style={{
-                      fontSize: isVertical ? 20 : 18,
-                      color: 'rgba(226,232,240,0.75)',
-                      letterSpacing: 5,
-                      fontFamily: 'Consolas, sans-serif',
-                    }}
-                  >
-                    {storyboard.englishTitle}
-                  </div>
-                </div>
-              );
-            })()}
-          </AbsoluteFill>
-        </AbsoluteFill>
-      </Sequence>
+          />
+        </Sequence>
+      )}
 
-      {/* 4. 8 镜头快节奏动态实拍主片序列 + 幕间 Whoosh 转场音效 */}
+      {/* 主片 8 镜头全动态实拍序列（第 16 帧 = 0.67 秒即刻开声，拉满抖音前 3 秒完播率！） */}
       {timeline.scenes.map(({ scene, index, startFrame, durationFrames }) => (
         <Sequence key={scene.id} from={startFrame} durationInFrames={durationFrames}>
           {scene.audioUrl && <Audio src={scene.audioUrl} volume={1} />}
           {storyboard.sfxWhooshUrl && index > 0 && Boolean(scene.chapterTitle) && (
-            <Sequence from={0} durationInFrames={24}>
-              <Audio src={storyboard.sfxWhooshUrl} volume={0.22} />
+            <Sequence from={0} durationInFrames={22}>
+              <Audio src={storyboard.sfxWhooshUrl} volume={0.2} />
             </Sequence>
           )}
           <MovingCinemaShot
@@ -350,11 +285,69 @@ export const CinemaMasterTemplate: React.FC<{ storyboard: VideoStoryboard }> = (
             visualStyle={storyboard.visualStyle}
             durationFrames={durationFrames}
             isVertical={isVertical}
+            batchNumber={batchNumber}
           />
         </Sequence>
       ))}
 
-      {/* 5. 2.0s 干脆电影片尾落版 */}
+      {/* 1.9s 悬浮电影主标题叠层（直接在流动的首镜画面上方淡出，不拖慢人声开场） */}
+      <Sequence from={0} durationInFrames={timeline.introFrames}>
+        <AbsoluteFill
+          style={{
+            justifyContent: 'center',
+            alignItems: 'center',
+            padding: isVertical ? '0 72px' : '0 200px',
+            textAlign: 'center',
+            zIndex: 35,
+            pointerEvents: 'none',
+          }}
+        >
+          {(() => {
+            const s = spring({ frame, fps, config: { damping: 16, stiffness: 120 } });
+            const fadeOut = interpolate(
+              frame,
+              [timeline.introFrames - 10, timeline.introFrames],
+              [1, 0],
+              { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' }
+            );
+            return (
+              <div style={{ opacity: s * fadeOut }}>
+                <div
+                  style={{
+                    display: 'inline-block',
+                    padding: '7px 22px',
+                    border: `1.5px solid ${accent}`,
+                    background: 'rgba(0,0,0,0.68)',
+                    color: '#fde68a',
+                    fontSize: isVertical ? 24 : 20,
+                    fontWeight: 700,
+                    letterSpacing: 6,
+                    marginBottom: 18,
+                    fontFamily: titleFont,
+                  }}
+                >
+                  {storyboard.coverBadge}
+                </div>
+                <div
+                  style={{
+                    fontSize: isVertical ? 72 : 70,
+                    fontWeight: 900,
+                    color: '#ffffff',
+                    lineHeight: 1.22,
+                    letterSpacing: isHistory ? 8 : 3,
+                    fontFamily: titleFont,
+                    textShadow: '0 8px 36px rgba(0,0,0,0.98), 0 0 24px rgba(0,0,0,0.9)',
+                  }}
+                >
+                  {storyboard.coverTitle || storyboard.title}
+                </div>
+              </div>
+            );
+          })()}
+        </AbsoluteFill>
+      </Sequence>
+
+      {/* 干脆电影片尾落版 */}
       <Sequence
         from={timeline.totalFrames - timeline.outroFrames}
         durationInFrames={timeline.outroFrames}
@@ -374,13 +367,13 @@ export const CinemaMasterTemplate: React.FC<{ storyboard: VideoStoryboard }> = (
               width: 140,
               height: 2,
               background: `linear-gradient(90deg, transparent, ${accent}, transparent)`,
-              marginBottom: 26,
+              marginBottom: 24,
             }}
           />
           <div
             style={{
               color: '#ffffff',
-              fontSize: isVertical ? 52 : 50,
+              fontSize: isVertical ? 50 : 48,
               fontWeight: 800,
               letterSpacing: 6,
               fontFamily: titleFont,
@@ -394,9 +387,9 @@ export const CinemaMasterTemplate: React.FC<{ storyboard: VideoStoryboard }> = (
           </div>
           <div
             style={{
-              marginTop: 20,
+              marginTop: 18,
               color: '#fde68a',
-              fontSize: isVertical ? 28 : 24,
+              fontSize: isVertical ? 26 : 23,
               letterSpacing: 3,
               fontFamily: '"Microsoft YaHei UI", sans-serif',
             }}
@@ -406,7 +399,6 @@ export const CinemaMasterTemplate: React.FC<{ storyboard: VideoStoryboard }> = (
         </AbsoluteFill>
       </Sequence>
 
-      {/* 6. 统一院线电影氛围层（宽银幕 2.39:1 黑边、胶片颗粒、变形光晕、微尘粒子） */}
       <CinemaAtmosphere
         pillar={pillar}
         visualStyle="cinema-documentary"
