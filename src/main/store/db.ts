@@ -25,6 +25,8 @@ interface DatabaseSchema {
   usedMediaHistory: MediaUsageRecord[];       // 全局跨视频、跨批次已用视频素材台账
   pillarBgmCursor: Record<PillarId, number>;  // 赛道多首电影原声轮换指针
   topicBatchCount: Record<string, number>;    // 同一选题已生成批次数（Batch #1, #2, #3...）
+  topicRefreshCursor: number;                 // 题库刷新轮换指针（确保每次刷新都能换批）
+  lastShownTopicIds: string[];                // 上一批展示过的选题 ID（刷新时主动避重换新）
   cachedTopics: TopicCandidate[];
   schedule: ScheduleConfig;
   settings: AppSettings;
@@ -69,6 +71,8 @@ function createDefaultDb(): DatabaseSchema {
       'china-tech': 0,
     },
     topicBatchCount: {},
+    topicRefreshCursor: 0,
+    lastShownTopicIds: [],
     cachedTopics: [],
     schedule: {
       enabled: false,
@@ -137,6 +141,8 @@ class LocalStore {
         usedMediaHistory: Array.isArray(parsed.usedMediaHistory) ? parsed.usedMediaHistory : [],
         pillarBgmCursor: { ...defaults.pillarBgmCursor, ...(parsed.pillarBgmCursor ?? {}) },
         topicBatchCount: { ...(parsed.topicBatchCount ?? {}) },
+        topicRefreshCursor: typeof parsed.topicRefreshCursor === 'number' ? parsed.topicRefreshCursor : 0,
+        lastShownTopicIds: Array.isArray(parsed.lastShownTopicIds) ? parsed.lastShownTopicIds : [],
         schedule: { ...defaults.schedule, ...(parsed.schedule ?? {}) },
         settings: { ...defaults.settings, ...(parsed.settings ?? {}) },
         accounts: {
@@ -290,6 +296,22 @@ class LocalStore {
 
   setCachedTopics(topics: TopicCandidate[]): void {
     this.data.cachedTopics = topics;
+    this.persist();
+  }
+
+  nextTopicRefreshCursor(): number {
+    const next = (this.data.topicRefreshCursor ?? 0) + 1;
+    this.data.topicRefreshCursor = next;
+    this.persist();
+    return next;
+  }
+
+  getLastShownTopicIds(): string[] {
+    return [...(this.data.lastShownTopicIds ?? [])];
+  }
+
+  setLastShownTopicIds(ids: string[]): void {
+    this.data.lastShownTopicIds = ids.slice(0, 60);
     this.persist();
   }
 

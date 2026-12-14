@@ -25,6 +25,31 @@ export type CameraMotion =
   | 'crane-up'
   | 'dramatic-zoom';
 
+export type TwistEffectType =
+  | 'smooth-cut'
+  | 'glitch-rip'
+  | 'split-slam'
+  | 'ink-bleed'
+  | 'golden-portal'
+  | 'hologram-scan'
+  | 'hyper-warp'
+  | 'shatter-reveal';
+
+export type SceneMoodShift =
+  | 'warm-illusion'
+  | 'cold-reality'
+  | 'epic-gold'
+  | 'cyber-surge'
+  | 'climax-burn';
+
+export interface CompareDataSpec {
+  beforeValue: string;
+  beforeLabel: string;
+  afterValue: string;
+  afterLabel: string;
+  trend: 'up' | 'down';
+}
+
 export interface WordTiming {
   text: string;
   startMs: number;
@@ -43,6 +68,12 @@ export interface SceneItem {
   videoKeywords: string[];    // 1 对 1 语义绑定的动态实拍视频检索词（如 ["rocket", "space", "china"]）
   imagePrompt: string;        // AI 视觉媒介提示词（当启用 AI 画面或手动替换时使用）
   cameraMotion: CameraMotion;
+  twistEffect?: TwistEffectType; // 电影级视觉转折特效
+  twistLabel?: string;           // 转折角标，如「真相反转」「时空穿越」「算力破壁」
+  impactHeadline?: string;       // 3~6 字电影冲击大字（转折首 18 帧震撼砸落）
+  beatDropSilence?: boolean;     // 转折前 0.25s 抽离 BGM 制造真空静默再重音砸落
+  moodShift?: SceneMoodShift;    // 单镜独立色彩情绪（驱动片中冷暖剧烈反转）
+  compareData?: CompareDataSpec; // 动态对比数据（驱动数字狂飙 + 飙升/暴跌发光折线）
   mediaType?: 'video' | 'image';
   videoPath?: string;         // 真实动态 HD MP4 本地路径
   videoUrl?: string;          // 供 Remotion <OffthreadVideo> 播放的本地流 URL
@@ -77,6 +108,14 @@ export interface VideoStoryboard {
   sfxBoomUrl?: string;
   sfxWhooshPath?: string;
   sfxWhooshUrl?: string;
+  sfxRiserPath?: string;
+  sfxRiserUrl?: string;
+  sfxImpactPath?: string;
+  sfxImpactUrl?: string;
+  sfxGlitchPath?: string;
+  sfxGlitchUrl?: string;
+  sfxDrumPath?: string;
+  sfxDrumUrl?: string;
   batchNumber?: number;       // 同一选题的第几批次（驱动跨批次文案/调色/配乐差异化）
   scenes: SceneItem[];
 }
@@ -129,6 +168,7 @@ export interface TopicCandidate {
   url?: string;
   fetchedAt: string;
   used?: boolean;
+  isLive?: boolean;
 }
 
 export interface ScheduleConfig {

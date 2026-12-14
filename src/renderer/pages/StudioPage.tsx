@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { Player } from '@remotion/player';
 import {
   Clapperboard,
@@ -17,16 +17,28 @@ import {
   type AspectRatio,
   type PillarId,
   type TopicCandidate,
+  type TwistEffectType,
   type VideoProject,
   type VideoStoryboard,
   type VisualStyle,
 } from '../../shared/types';
+
+const TWIST_OPTIONS: Array<{ id: TwistEffectType; label: string }> = [
+  { id: 'smooth-cut', label: '平滑电影快切' },
+  { id: 'glitch-rip', label: '⚡ 现实故障撕裂' },
+  { id: 'split-slam', label: '⚡ 双屏对立撞击' },
+  { id: 'ink-bleed', label: '⚡ 东方水墨晕染' },
+  { id: 'golden-portal', label: '⚡ 鎏金时空光门' },
+  { id: 'hologram-scan', label: '⚡ 全息激光扫描' },
+  { id: 'hyper-warp', label: '⚡ 超光速虫洞拉镜' },
+  { id: 'shatter-reveal', label: '⚡ 百叶切片重组' },
+];
 import { VideoRouter } from '../../remotion/Root';
 import { FPS, computeTimeline } from '../../remotion/utils/timing';
 
 interface StudioPageProps {
   topics: TopicCandidate[];
-  onRefreshTopics: () => Promise<void>;
+  onRefreshTopics: () => Promise<TopicCandidate[]>;
   onProjectUpdated: () => Promise<void>;
   onNotify: (msg: string) => void;
 }
@@ -50,6 +62,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
 
   const [draftProject, setDraftProject] = useState<VideoProject | null>(null);
   const [storyboard, setStoryboard] = useState<VideoStoryboard | null>(null);
+  const topicListRef = useRef<HTMLDivElement | null>(null);
 
   const filteredTopics = useMemo(() => {
     if (pillarFilter === 'all') return topics;
@@ -64,8 +77,17 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const handleRefresh = async () => {
     setRefreshing(true);
     try {
-      await onRefreshTopics();
-      onNotify('已刷新三大正能量赛道热点与爆款题库');
+      const fresh = await onRefreshTopics();
+      if (topicListRef.current) {
+        topicListRef.current.scrollTop = 0;
+      }
+      const liveCount = fresh.filter((t) => t.isLive).length;
+      const timeLabel = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+      onNotify(
+        `已刷新换批（${timeLabel}）：共 ${fresh.length} 条三赛道选题，含 ${liveCount} 条全网实时热点`
+      );
+    } catch (err) {
+      onNotify(`刷新题库失败: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setRefreshing(false);
     }
@@ -118,10 +140,10 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     if (!draftProject || !storyboard) return;
     setRendering(true);
     try {
-      onNotify('已启动院线级全自动生产（FLUX.1原画 + 神经网络播音 + 交响原声 + 双比例成片 + 4格漫画）...');
+      onNotify('已启动院线级全自动生产（8镜头真动态实拍 + 神经网络播音 + 电影原声 + 双比例成片）...');
       await window.autoReel.renderProject(draftProject.id, storyboard);
       await onProjectUpdated();
-      onNotify('院线级成片、电影海报与 4 格 AI 漫画长图已全部渲染完成！');
+      onNotify('院线级双比例成片与电影海报封面已全部渲染完成！');
     } catch (err) {
       onNotify(`渲染失败: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -148,10 +170,11 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           <button
             onClick={handleRefresh}
             disabled={refreshing}
-            className="p-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 transition"
-            title="抓取最新热点"
+            className="px-2 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-200 text-[11px] flex items-center gap-1 transition"
+            title="抓取最新全网热点并换一批"
           >
-            <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />
+            <RefreshCw size={12} className={refreshing ? 'animate-spin' : ''} />
+            <span>{refreshing ? '刷新中' : '换一批'}</span>
           </button>
         </div>
 
@@ -177,33 +200,53 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           ))}
         </div>
 
-        <div className="overflow-y-auto space-y-2.5 pr-1 flex-1">
+        <div ref={topicListRef} className="overflow-y-auto space-y-2.5 pr-1 flex-1">
           {filteredTopics.map((t) => {
             const pMeta = PILLAR_REGISTRY.find((p) => p.id === t.category);
             return (
               <button
                 key={t.id}
                 onClick={() => handlePickTopic(t)}
-                className="w-full text-left p-3 rounded-xl bg-zinc-900/75 hover:bg-zinc-800/85 border border-zinc-800/80 transition space-y-1.5"
+                className={`w-full text-left p-3 rounded-xl border transition space-y-1.5 ${
+                  t.used
+                    ? 'bg-zinc-900/45 hover:bg-zinc-800/70 border-zinc-800/50 opacity-75'
+                    : 'bg-zinc-900/75 hover:bg-zinc-800/85 border-zinc-800/80'
+                }`}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span
-                    className="text-[10px] px-2 py-0.5 rounded-full font-semibold"
-                    style={{
-                      backgroundColor: `${pMeta?.accent ?? '#f59e0b'}22`,
-                      color: pMeta?.accent ?? '#f59e0b',
-                    }}
-                  >
-                    {pMeta?.shortName ?? t.category}
-                  </span>
-                  <span className="text-[11px] text-emerald-400 font-semibold">热度 {t.score}</span>
+                <div className="flex items-center justify-between gap-1.5">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      className="text-[10px] px-2 py-0.5 rounded-full font-semibold shrink-0"
+                      style={{
+                        backgroundColor: `${pMeta?.accent ?? '#f59e0b'}22`,
+                        color: pMeta?.accent ?? '#f59e0b',
+                      }}
+                    >
+                      {pMeta?.shortName ?? t.category}
+                    </span>
+                    {t.isLive ? (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-rose-500/20 text-rose-300 font-semibold shrink-0">
+                        实时热点
+                      </span>
+                    ) : (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-zinc-800 text-zinc-400 shrink-0">
+                        精选库
+                      </span>
+                    )}
+                    {t.used && (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 shrink-0">
+                        已用
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-[11px] text-emerald-400 font-semibold shrink-0">热度 {t.score}</span>
                 </div>
                 <div className="text-xs font-medium text-zinc-100 line-clamp-2 leading-relaxed">
                   {t.title}
                 </div>
-                <div className="text-[11px] text-zinc-500 flex items-center justify-between">
-                  <span>{t.source}</span>
-                  <span>{t.recommendedStyle === 'satire-comic' ? '推荐漫画风' : '推荐电影风'}</span>
+                <div className="text-[11px] text-zinc-500 flex items-center justify-between gap-2">
+                  <span className="truncate">{t.source}</span>
+                  <span className="shrink-0">8镜头实拍</span>
                 </div>
               </button>
             );
@@ -299,7 +342,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
             className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-black text-sm font-bold flex items-center justify-center gap-2 transition"
           >
             {generatingScript ? <Loader2 size={16} className="animate-spin" /> : <Wand2 size={16} />}
-            {generatingScript ? '正在撰写 4 幕院线级分镜脚本...' : '生成 4 幕电影/漫画脚本 & 实时预览'}
+            {generatingScript ? '正在编排 8 镜头多转折电影脚本...' : '生成 8 镜头多转折电影脚本 & 实时预览'}
           </button>
         </div>
 
@@ -364,6 +407,41 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                     className="w-full px-2.5 py-1 rounded-lg bg-zinc-950 border border-zinc-800/80 text-[11px] text-cyan-300 focus:outline-none"
                     placeholder="动态实拍视频英文检索词（逗号分隔，如 rocket launch, space）"
                   />
+                  {idx > 0 && (
+                    <div className="flex items-center gap-2 pt-0.5 flex-wrap">
+                      <select
+                        value={scene.twistEffect ?? 'smooth-cut'}
+                        onChange={(e) =>
+                          updateScene(idx, { twistEffect: e.target.value as TwistEffectType })
+                        }
+                        className="px-2 py-1 rounded-lg bg-zinc-950 border border-amber-500/35 text-[11px] text-amber-200 focus:outline-none"
+                        title="切换该镜头切入时的电影级视觉转折特效"
+                      >
+                        {TWIST_OPTIONS.map((opt) => (
+                          <option key={opt.id} value={opt.id}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                      <label className="flex items-center gap-1 text-[11px] text-zinc-400 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(scene.beatDropSilence)}
+                          onChange={(e) => updateScene(idx, { beatDropSilence: e.target.checked })}
+                          className="accent-amber-500"
+                        />
+                        0.25s 真空重音
+                      </label>
+                      {scene.twistEffect && scene.twistEffect !== 'smooth-cut' && (
+                        <input
+                          value={scene.impactHeadline ?? ''}
+                          onChange={(e) => updateScene(idx, { impactHeadline: e.target.value })}
+                          placeholder="转折冲击大字（如：真相骤然反转）"
+                          className="flex-1 min-w-[130px] px-2 py-1 rounded-lg bg-zinc-950 border border-zinc-800 text-[11px] text-rose-200 focus:outline-none"
+                        />
+                      )}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -432,7 +510,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               <Clapperboard size={34} className="mx-auto text-zinc-700" />
               <div className="text-sm text-zinc-400">生成分镜脚本后，可在此预览院线宽银幕排版</div>
               <div className="text-xs text-zinc-600">
-                点击「一键出片」时将自动调用 FLUX.1 为每幕绘制 70mm 电影剧照或讽刺漫画原画
+                点击「一键出片」将自动合成 8 镜头真动态实拍 + 3~4 处电影级转折视效与预告片重音
               </div>
             </div>
           )}

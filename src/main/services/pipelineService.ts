@@ -161,6 +161,10 @@ export async function runProjectRenderPipeline(
       bgmPath: audioPack.bgmPath,
       sfxBoomPath: audioPack.sfxBoomPath,
       sfxWhooshPath: audioPack.sfxWhooshPath,
+      sfxRiserPath: audioPack.sfxRiserPath,
+      sfxImpactPath: audioPack.sfxImpactPath,
+      sfxGlitchPath: audioPack.sfxGlitchPath,
+      sfxDrumPath: audioPack.sfxDrumPath,
       scenes: visualRes.scenes,
     };
 

@@ -182,7 +182,11 @@ export default function App() {
           {tab === 'studio' && (
             <StudioPage
               topics={topics}
-              onRefreshTopics={async () => setTopics(await window.autoReel.refreshTopics())}
+              onRefreshTopics={async () => {
+                const fresh = await window.autoReel.refreshTopics();
+                setTopics(fresh);
+                return fresh;
+              }}
               onProjectUpdated={async () => setProjects(await window.autoReel.getProjects())}
               onNotify={notify}
             />

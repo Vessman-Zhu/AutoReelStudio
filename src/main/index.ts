@@ -185,7 +185,10 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('topics:get', async () => {
     const cached = store.getCachedTopics();
-    return cached.length > 0 ? cached : fetchDailyTopics();
+    const hasLive = cached.some((t) => t.isLive);
+    const newestAt = cached[0]?.fetchedAt ? new Date(cached[0].fetchedAt).getTime() : 0;
+    const isStale = Date.now() - newestAt > 6 * 60 * 60 * 1000;
+    return cached.length > 0 && hasLive && !isStale ? cached : fetchDailyTopics();
   });
   ipcMain.handle('topics:refresh', () => fetchDailyTopics());
 

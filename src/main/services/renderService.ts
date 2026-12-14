@@ -137,6 +137,10 @@ export async function renderStoryboardAssets(params: {
       bgmUrl: reg(params.storyboard.bgmPath),
       sfxBoomUrl: reg(params.storyboard.sfxBoomPath),
       sfxWhooshUrl: reg(params.storyboard.sfxWhooshPath),
+      sfxRiserUrl: reg(params.storyboard.sfxRiserPath),
+      sfxImpactUrl: reg(params.storyboard.sfxImpactPath),
+      sfxGlitchUrl: reg(params.storyboard.sfxGlitchPath),
+      sfxDrumUrl: reg(params.storyboard.sfxDrumPath),
       scenes: params.storyboard.scenes.map((s) => ({
         ...s,
         audioUrl: reg(s.audioPath),

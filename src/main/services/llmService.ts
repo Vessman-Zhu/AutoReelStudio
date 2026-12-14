@@ -3,8 +3,11 @@ import { z } from 'zod';
 import {
   PILLAR_REGISTRY,
   type CameraMotion,
+  type CompareDataSpec,
   type PillarId,
   type SceneItem,
+  type SceneMoodShift,
+  type TwistEffectType,
   type VideoStoryboard,
   type VisualStyle,
 } from '../../shared/types';
@@ -858,6 +861,271 @@ function selectSubTrackPack(topic: string, pillar: PillarId): SubTrackPack {
   };
 }
 
+function inferCompareData(topic: string, pillar: PillarId): CompareDataSpec {
+  const t = topic;
+  if (pillar === 'west-insight') {
+    if (/高铁|加州|基建|铁路/.test(t)) {
+      return {
+        beforeValue: '$330亿',
+        beforeLabel: '2008 最初预算',
+        afterValue: '$1280亿',
+        afterLabel: '16年烂尾飙升',
+        trend: 'down',
+      };
+    }
+    if (/日本|东京|造假|车企/.test(t)) {
+      return {
+        beforeValue: '全球第一',
+        beforeLabel: '昔日制造神话',
+        afterValue: '连环造假',
+        afterLabel: '失落三十年现实',
+        trend: 'down',
+      };
+    }
+    if (/韩国|财阀|生育率/.test(t)) {
+      return {
+        beforeValue: '2.10',
+        beforeLabel: '人口世代更替线',
+        afterValue: '0.72',
+        afterLabel: '全球最低生育率',
+        trend: 'down',
+      };
+    }
+    if (/欧洲|德国|能源|外迁|大众|奥迪/.test(t)) {
+      return {
+        beforeValue: '工业引擎',
+        beforeLabel: '廉价能源黄金期',
+        afterValue: '关厂裁员',
+        afterLabel: '工业外迁阵痛潮',
+        trend: 'down',
+      };
+    }
+    return {
+      beforeValue: '制造占比 28%',
+      beforeLabel: '昔日工业鼎盛期',
+      afterValue: '不足 11%',
+      afterLabel: '金融空转去工业化',
+      trend: 'down',
+    };
+  }
+
+  if (pillar === 'huaxia-history') {
+    if (/郑和|西洋|宝船/.test(t)) {
+      return {
+        beforeValue: '领先 87年',
+        beforeLabel: '早于哥伦布远航',
+        afterValue: '200+ 巨舰',
+        afterLabel: '七下西洋和平盛举',
+        trend: 'up',
+      };
+    }
+    if (/都江堰|水利/.test(t)) {
+      return {
+        beforeValue: '2280年',
+        beforeLabel: '持续运转至今',
+        afterValue: '1100万亩',
+        afterLabel: '润泽天府良田',
+        trend: 'up',
+      };
+    }
+    if (/北宋|开封|交子|科技/.test(t)) {
+      return {
+        beforeValue: '领先 600年',
+        beforeLabel: '世界最早纸币交子',
+        afterValue: '三大发明',
+        afterLabel: '点亮人类文明巅峰',
+        trend: 'up',
+      };
+    }
+    return {
+      beforeValue: '108坊',
+      beforeLabel: '百万人口东方不夜城',
+      afterValue: '5000年',
+      afterLabel: '绵延不绝华夏文明',
+      trend: 'up',
+    };
+  }
+
+  // china-tech
+  if (/高铁|大桥|基建|复兴号/.test(t)) {
+    return {
+      beforeValue: '0 公里',
+      beforeLabel: '20年前从零起步',
+      afterValue: '4.5万公里',
+      afterLabel: '稳居全球三分之二',
+      trend: 'up',
+    };
+  }
+  if (/AI|大模型|芯片|算力|机器人|量子/.test(t)) {
+    return {
+      beforeValue: '算力封锁',
+      beforeLabel: '西方闭源高墙围堵',
+      afterValue: '开源领跑',
+      afterLabel: '10倍效率改写格局',
+      trend: 'up',
+    };
+  }
+  if (/新能源|光伏|风电|电池|汽车/.test(t)) {
+    return {
+      beforeValue: '成本降 90%',
+      beforeLabel: '全产业链技术攻坚',
+      afterValue: '全球 70%+',
+      afterLabel: '掌控绿电核心产能',
+      trend: 'up',
+    };
+  }
+  return {
+    beforeValue: '拒之门外',
+    beforeLabel: '曾被排除空间站外',
+    afterValue: '世界首次',
+    afterLabel: '天宫巡天 · 月背采样',
+    trend: 'up',
+  };
+}
+
+/**
+ * 为 8 镜头自动编排 3~4 次强反差电影级转折高光（并按批次轮换特效组合，杜绝审美疲劳）
+ */
+function applyCinemaTwistChoreography(
+  rawScenes: SceneItem[],
+  topic: string,
+  pillar: PillarId,
+  batchNumber: number
+): SceneItem[] {
+  const b = Math.max(0, batchNumber - 1);
+  const compareData = inferCompareData(topic, pillar);
+
+  interface TwistPlan {
+    openingMood: SceneMoodShift;
+    openingHeadline: string;
+    twist1: { effect: TwistEffectType; label: string; headline: string; mood: SceneMoodShift };
+    twist2: { effect: TwistEffectType; label: string; headline: string; mood: SceneMoodShift };
+    twist3: { effect: TwistEffectType; label: string; headline: string; mood: SceneMoodShift };
+  }
+
+  const pillarPlans: Record<PillarId, TwistPlan[]> = {
+    'west-insight': [
+      {
+        openingMood: 'warm-illusion',
+        openingHeadline: '繁华滤镜之下',
+        twist1: { effect: 'glitch-rip', label: '滤镜撕裂', headline: '真相骤然反转', mood: 'cold-reality' },
+        twist2: { effect: 'split-slam', label: '冰冷对比', headline: '数据触目惊心', mood: 'cold-reality' },
+        twist3: { effect: 'shatter-reveal', label: '东升西降', headline: '高下立判', mood: 'climax-burn' },
+      },
+      {
+        openingMood: 'warm-illusion',
+        openingHeadline: '神话正在崩塌',
+        twist1: { effect: 'shatter-reveal', label: '深度剖解', headline: '撕开完美假象', mood: 'cold-reality' },
+        twist2: { effect: 'glitch-rip', label: '残酷现实', headline: '去工业化代价', mood: 'cold-reality' },
+        twist3: { effect: 'hyper-warp', label: '清醒镜鉴', headline: '实干方能兴邦', mood: 'climax-burn' },
+      },
+    ],
+    'huaxia-history': [
+      {
+        openingMood: 'epic-gold',
+        openingHeadline: '梦回千年盛世',
+        twist1: { effect: 'ink-bleed', label: '水墨展卷', headline: '东方文明巅峰', mood: 'epic-gold' },
+        twist2: { effect: 'golden-portal', label: '时空穿越', headline: '领先世界百年', mood: 'climax-burn' },
+        twist3: { effect: 'shatter-reveal', label: '薪火相传', headline: '五千年风骨', mood: 'epic-gold' },
+      },
+      {
+        openingMood: 'epic-gold',
+        openingHeadline: '穿越华夏星河',
+        twist1: { effect: 'golden-portal', label: '历史长河', headline: '何以震撼万国', mood: 'epic-gold' },
+        twist2: { effect: 'ink-bleed', label: '匠心奇迹', headline: '巧夺天工智慧', mood: 'climax-burn' },
+        twist3: { effect: 'split-slam', label: '古今辉映', headline: '复兴正当时', mood: 'climax-burn' },
+      },
+    ],
+    'china-tech': [
+      {
+        openingMood: 'cyber-surge',
+        openingHeadline: '打破封锁高墙',
+        twist1: { effect: 'hologram-scan', label: '蓝图实体化', headline: '硬核自主突破', mood: 'cyber-surge' },
+        twist2: { effect: 'hyper-warp', label: '极限跃迁', headline: '中国速度领跑', mood: 'climax-burn' },
+        twist3: { effect: 'shatter-reveal', label: '大国重器', headline: '星辰大海启航', mood: 'climax-burn' },
+      },
+      {
+        openingMood: 'cold-reality',
+        openingHeadline: '曾被全面围堵',
+        twist1: { effect: 'glitch-rip', label: '破壁反超', headline: '封锁彻底失效', mood: 'cyber-surge' },
+        twist2: { effect: 'split-slam', label: '维度碾压', headline: '全栈自主领跑', mood: 'cyber-surge' },
+        twist3: { effect: 'hyper-warp', label: '巅峰爆发', headline: '中国智造时代', mood: 'climax-burn' },
+      },
+    ],
+  };
+
+  const plans = pillarPlans[pillar] ?? pillarPlans['china-tech'];
+  const plan = plans[b % plans.length];
+
+  return rawScenes.map((scene, idx) => {
+    if (idx === 0) {
+      return {
+        ...scene,
+        twistEffect: scene.twistEffect ?? 'smooth-cut',
+        moodShift: scene.moodShift ?? plan.openingMood,
+        impactHeadline: scene.impactHeadline ?? plan.openingHeadline,
+      };
+    }
+    if (idx === 1) {
+      return {
+        ...scene,
+        twistEffect: scene.twistEffect ?? 'smooth-cut',
+        moodShift: scene.moodShift ?? plan.openingMood,
+      };
+    }
+    if (idx === 2) {
+      return {
+        ...scene,
+        twistEffect: scene.twistEffect ?? plan.twist1.effect,
+        twistLabel: scene.twistLabel ?? plan.twist1.label,
+        impactHeadline: scene.impactHeadline ?? plan.twist1.headline,
+        moodShift: scene.moodShift ?? plan.twist1.mood,
+        beatDropSilence: scene.beatDropSilence ?? false,
+      };
+    }
+    if (idx === 3) {
+      return {
+        ...scene,
+        twistEffect: scene.twistEffect ?? 'smooth-cut',
+        moodShift: scene.moodShift ?? plan.twist1.mood,
+      };
+    }
+    if (idx === 4) {
+      return {
+        ...scene,
+        twistEffect: scene.twistEffect ?? plan.twist2.effect,
+        twistLabel: scene.twistLabel ?? plan.twist2.label,
+        impactHeadline: scene.impactHeadline ?? plan.twist2.headline,
+        moodShift: scene.moodShift ?? plan.twist2.mood,
+        beatDropSilence: scene.beatDropSilence ?? true,
+        compareData: scene.compareData ?? compareData,
+      };
+    }
+    if (idx === 5) {
+      return {
+        ...scene,
+        twistEffect: scene.twistEffect ?? 'smooth-cut',
+        moodShift: scene.moodShift ?? plan.twist2.mood,
+      };
+    }
+    if (idx === 6) {
+      return {
+        ...scene,
+        twistEffect: scene.twistEffect ?? plan.twist3.effect,
+        twistLabel: scene.twistLabel ?? plan.twist3.label,
+        impactHeadline: scene.impactHeadline ?? plan.twist3.headline,
+        moodShift: scene.moodShift ?? plan.twist3.mood,
+        beatDropSilence: scene.beatDropSilence ?? true,
+      };
+    }
+    return {
+      ...scene,
+      twistEffect: scene.twistEffect ?? 'smooth-cut',
+      moodShift: scene.moodShift ?? plan.twist3.mood,
+    };
+  });
+}
+
 function buildDiverseEightShotStoryboard(
   topic: string,
   summary: string,
@@ -921,6 +1189,8 @@ function buildDiverseEightShotStoryboard(
     },
   ];
 
+  const choreographedScenes = applyCinemaTwistChoreography(scenes, cleanTitle, pillar, batchNumber);
+
   return {
     id,
     templateId: pillar,
@@ -936,7 +1206,7 @@ function buildDiverseEightShotStoryboard(
     voiceId,
     bgmMood: pillar,
     batchNumber,
-    scenes,
+    scenes: choreographedScenes,
   };
 }
 
@@ -1014,6 +1284,13 @@ export async function generateStoryboard(params: {
             durationInSeconds: Math.max(3, Math.round(s.narration.length / 4.8)),
           }));
 
+          const choreographed = applyCinemaTwistChoreography(
+            scenes,
+            data.title || params.topic,
+            params.templateId,
+            batchNumber
+          );
+
           return {
             engine: 'ollama',
             storyboard: {
@@ -1031,7 +1308,7 @@ export async function generateStoryboard(params: {
               voiceId,
               bgmMood: params.templateId,
               batchNumber,
-              scenes,
+              scenes: choreographed,
             },
           };
         }
