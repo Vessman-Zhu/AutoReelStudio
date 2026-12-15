@@ -168,10 +168,198 @@ interface SubTrackPack {
   }>;
 }
 
-function selectSubTrackPack(topic: string, pillar: PillarId): SubTrackPack {
+interface ExtractedTopicFacts {
+  cleanTopic: string;
+  shortTitle: string;
+  primaryMetric: string;
+  allMetrics: string[];
+  places: string[];
+  primaryPlace: string;
+  org: string;
+  summaryFact: string;
+}
+
+const KNOWN_PLACES = [
+  '鄂托克旗', '鄂尔多斯', '内蒙古', '呼和浩特', '大辛庄', '济南', '山东', '广东', '粤港澳',
+  '新疆', '塔克拉玛干', '青海', '甘肃', '敦煌', '四川', '成都', '三星堆', '北京', '上海',
+  '深圳', '杭州', '西安', '长安', '洛阳', '开封', '泉州', '南京', '辽宁', '海南', '酒泉', '文昌',
+  '加州', '旧金山', '洛杉矶', '华尔街', '底特律', '硅谷', '美国', '德国', '法国', '英国', '欧洲', '欧盟',
+  '东京', '日本', '首尔', '韩国', '俄罗斯', '马来西亚', '雅万',
+];
+
+const KNOWN_ORGS = [
+  '大唐集团', '中国大唐', '大唐', '国家电网', '南方电网', '国家能源集团', '国电投', '华能', '华电',
+  '中核', '中广核', '中国航天', '航天科技', '中船', '华为', '比亚迪', '宁德时代', '中芯',
+  'DeepSeek', '奥迪', '大众', '奔驰', '宝马', '波音', '三星', '台积电', '英伟达', '美联储',
+];
+
+/**
+ * 纠偏防跑题守卫：防止「大唐鄂尔多斯绿电」等现代能源科技热点被误判为「大唐盛世历史」
+ */
+function normalizePillarForTopic(topic: string, requested: PillarId): PillarId {
+  const isModernEnergyOrTech =
+    /新能源|绿电|光伏|风电|并网|负荷|MW|GW|千瓦|发电|电站|电网|储能|芯片|算力|大模型|机器人|航天|高铁|特高压|核聚变|量子|无人机|深海|项目获批/i.test(
+      topic
+    );
+  const isRealHistory =
+    /考古|遗址|城址|商代|夏商|西周|出土|文物|青铜|三星堆|故宫|敦煌|盛唐|唐朝|唐代|宋代|北宋|明代|汉代|秦朝|都江堰|大运河|丝绸之路|郑和|非遗|建城史/.test(
+      topic
+    );
+  const isWest =
+    /美国|美债|美联储|华尔街|硅谷|波音|欧洲|欧盟|德国|法国|英国|日本|日元|韩国|财阀|奥迪|大众|奔驰/.test(
+      topic
+    );
+
+  if (requested === 'huaxia-history' && isModernEnergyOrTech && !isRealHistory) {
+    return 'china-tech';
+  }
+  if (requested === 'china-tech' && isRealHistory && !isModernEnergyOrTech) {
+    return 'huaxia-history';
+  }
+  if (requested === 'huaxia-history' && isWest && !isRealHistory) {
+    return 'west-insight';
+  }
+  return requested;
+}
+
+/**
+ * 从真实新闻标题与摘要中精准抽取数字、地名、机构与核心事实，让 8 镜头口播与全屏可视化 100% 紧扣当前热点！
+ */
+function extractTopicFacts(topic: string, summary: string): ExtractedTopicFacts {
+  const cleanTopic = topic
+    .replace(/\s*[-—|]\s*(国际新能源网|中国日报网|新华网|财联社|第一财经|凤凰网.*|东方财富网|观察者网|21财经|每日经济新闻|中国经济网|京报网|新浪网|BBC|DW\.com).*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const shortTitle = makeCleanCoverTitle(cleanTopic);
+  const combined = `${cleanTopic} ${summary}`;
+
+  const metricMatches =
+    combined.match(
+      /[$￥]?\d+(?:\.\d+)?\s*(?:MW|GW|kW|千瓦时|万千瓦|亿千瓦时|兆瓦|吉瓦|万公里|公里|万人|亿元|亿美元|万美元|亿|万亩|%|年|倍|座|套|颗)/gi
+    ) ?? [];
+  const allMetrics = [...new Set(metricMatches.map((m) => m.replace(/\s+/g, '')))];
+  const primaryMetric = allMetrics[0] ?? '';
+
+  // 按原文出现顺序排列地名（如「鄂尔多斯」在前、「鄂托克旗」在后；「济南」在前、「大辛庄」在后）
+  const places = KNOWN_PLACES.filter((p) => combined.includes(p)).sort(
+    (a, b) => combined.indexOf(a) - combined.indexOf(b)
+  );
+  const primaryPlace = places.length >= 2 ? `${places[0]}·${places[1]}` : places[0] ?? '';
+  const org = KNOWN_ORGS.find((o) => combined.includes(o)) ?? '';
+
+  const cleanSummary = summary
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s*(国际新能源网|中国日报网|新华网|财联社|第一财经|观察者网|东方财富网).*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const summaryFact =
+    cleanSummary && cleanSummary.length >= 14 && cleanSummary !== cleanTopic
+      ? cleanSummary.slice(0, 60)
+      : '';
+
+  return {
+    cleanTopic,
+    shortTitle,
+    primaryMetric,
+    allMetrics,
+    places,
+    primaryPlace,
+    org,
+    summaryFact,
+  };
+}
+
+function selectSubTrackPack(topic: string, pillar: PillarId, facts?: ExtractedTopicFacts): SubTrackPack {
   const t = topic;
+  const f = facts ?? extractTopicFacts(topic, '');
 
   if (pillar === 'china-tech') {
+    // 专属子赛道 0：绿电直连 / 新能源并网 / 风电光伏电站 / 储能 / MW / GW / 特高压
+    if (/绿电|并网|负荷|MW|GW|千瓦|发电|电站|电网|储能|特高压|风电|光伏|新能源/.test(t) && !/汽车|智驾|比亚迪|蔚来|小鹏|理想/.test(t)) {
+      const placeTag = f.places.slice(0, 2).join('') || '西北新能源基地';
+      const orgTag = f.org || '中国能源央企';
+      const capTag = f.primaryMetric || '吉瓦级';
+      const isDirectGreen = /绿电直连|新增负荷|并网型/.test(t);
+
+      return {
+        englishTitle: 'CHINA GREEN GRID & CLEAN POWER BREAKTHROUGH',
+        coverSubtitle: `${placeTag} · ${capTag}绿电并网新范式`,
+        tags: ['绿电直连', '中国新能源', '新型电力系统', '大国重器', '正能量'],
+        hooks: [
+          isDirectGreen
+            ? `配置新能源${capTag}！${orgTag}${placeTag}并网型绿电直连项目正式获批，中国绿电跨入新阶段。`
+            : `${capTag}重磅落地！${placeTag}新能源电力超级工程获批，再次刷新中国绿电建设加速度。`,
+          `当欧美还在为高昂工业电价焦头烂额，${orgTag}在${placeTag}亮出了${capTag}绿电直连王牌。`,
+          `什么是新增负荷并网型绿电直连？看${placeTag}这座${capTag}新能源标杆项目如何改写工业用能逻辑。`,
+        ],
+        outros: [
+          `点赞转发，为${placeTag}${capTag}绿电工程与当代中国能源建设者喝彩！`,
+          '关注我，每天用百万粉数据视角拆解中国新能源与超级电网的硬核突破！',
+          '把清洁绿电牢牢握在自己手里，点赞收藏让更多人看懂中国能源新格局！',
+        ],
+        bodyShots: [
+          {
+            chapterTitle: '第一幕 · 超级获批',
+            variants: [
+              `这次获批的核心看点极其硬核：在${placeTag}直接配置${capTag}新能源装机，精准对接新建工业大负荷。`,
+              `${orgTag}落子${placeTag}，一次性规划${capTag}级清洁能源直供，背后直指新型电力系统的最前沿命题。`,
+            ],
+            dataHighlight: { value: capTag, label: `${placeTag}新能源核准配置规模` },
+            videoKeywords: ['solar', 'wind', 'sky'],
+            cameraMotion: 'dolly-in',
+          },
+          {
+            chapterTitle: '',
+            variants: [
+              isDirectGreen
+                ? '所谓并网型绿电直连，就是让风电光伏通过专线就近直供园区工业负荷，彻底打通就地消纳堵点。'
+                : '广袤风光资源不再白白流失，通过高效并网与智能调度，清洁电流正源源不断转化为实体工业动能。',
+              '过去风光发出来的绿电往往要跨越千里外送，如今就近直连叠加主网兜底，效率与稳定性双双拉满。',
+            ],
+            videoKeywords: ['nature', 'sunset', 'aerial'],
+            cameraMotion: 'pan-right',
+          },
+          {
+            chapterTitle: '第二幕 · 降本增效',
+            variants: [
+              '一方面大幅削减远距离输电损耗与过网成本，另一方面有大电网柔性调节兜底，彻底告别靠天吃饭。',
+              '风光发电配合新型储能与并网调节，让高载能产业既用得上便宜绿电，又能拿到国际认可的零碳通行证。',
+            ],
+            dataHighlight: { value: '直连+并网', label: '就地高比例消纳与主网安全双保险' },
+            videoKeywords: ['energy', 'solar', 'clouds'],
+            cameraMotion: 'pan-left',
+          },
+          {
+            chapterTitle: '',
+            variants: [
+              `放眼${placeTag}乃至整个中国风光大基地，绿电直连正把荒漠草原上的风和光，变成极具竞争力的绿色算力与工业底座。`,
+              '当欧洲制造业被高企电价逼得接连外迁，中国用源网荷储一体化把能源自主权和成本优势牢牢锁死。',
+            ],
+            videoKeywords: ['china', 'mountain', 'sunrise'],
+            cameraMotion: 'dolly-out',
+          },
+          {
+            chapterTitle: '第三幕 · 能源新纪元',
+            variants: [
+              `从单点风光发电到${capTag}级并网型绿电直连，中国正在为全球新型电力系统率先趟出可复制的工程样板。`,
+              '谁能以最低成本稳定供应海量绿色电力，谁就握住了人工智能算力时代与高端制造的终极入场券。',
+            ],
+            dataHighlight: { value: '全球领跑', label: '新型电力系统与绿色算力底座' },
+            videoKeywords: ['china', 'city', 'night'],
+            cameraMotion: 'crane-up',
+          },
+          {
+            chapterTitle: '',
+            variants: [
+              `每一座像${placeTag}这样的超级绿电工程落地，都在为中国未来五十年的实体工业筑牢最硬核的能源护城河。`,
+              '不靠空谈口号，靠一座座实打实的吉瓦级绿电项目，中国智造正稳稳扛起全球绿色革命大旗。',
+            ],
+            videoKeywords: ['aerial', 'china', 'sunset'],
+            cameraMotion: 'dramatic-zoom',
+          },
+        ],
+      };
+    }
     // 子赛道 1：AI / 芯片 / 开源大模型 / 机器人
     if (/AI|大模型|芯片|算力|机器人|软件|华为|开源|算法/.test(t)) {
       return {
@@ -481,6 +669,95 @@ function selectSubTrackPack(topic: string, pillar: PillarId): SubTrackPack {
   }
 
   if (pillar === 'huaxia-history') {
+    // 专属考古与商周遗址子赛道（例如：济南商代城址 / 大辛庄遗址 / 三星堆 / 出土青铜文物）
+    if (/考古|遗址|城址|商代|夏商|西周|三星堆|出土|文物|大辛庄|青铜|建城史/.test(t)) {
+      const placeTag = f.places[0] || '华夏大地';
+      const refSite = f.places[1] || '核心遗址区';
+      const distTag = f.primaryMetric || '三千余年';
+      const eraTag = /商代|大辛庄/.test(t)
+        ? '三千年前商代'
+        : /三星堆/.test(t)
+        ? '三千年前古蜀'
+        : /西周|周代/.test(t)
+        ? '西周时期'
+        : '数千年前';
+
+      return {
+        englishTitle: 'CHINESE ARCHAEOLOGY · NEW DISCOVERY',
+        coverSubtitle: `${placeTag}重磅考古 · 改写千年建城史`,
+        tags: ['中国考古', '辉煌华夏历史', `${placeTag}历史`, '文物发现', '文化自信'],
+        hooks: [
+          `${f.shortTitle}！${placeTag}惊现${eraTag}重磅遗址，尘封千年的文明拼图再度被点亮。`,
+          `距${refSite}仅${distTag}，${placeTag}考古传来振奋消息，直接把当地建城史脉络清晰串联！`,
+          `一铲下去穿越三千年！看${placeTag}这项最新考古大发现，如何震撼还原先民建城智慧。`,
+        ],
+        outros: [
+          '点赞收藏，向默默拂去千年尘土的中国考古工作者致敬！',
+          '关注我，持续用超清地图与时间轴为你解读每一项震撼世界的中华考古新发现！',
+          '地下有实物，地上有典籍，转发让更多人看见五千年从未断流的华夏文明！',
+        ],
+        bodyShots: [
+          {
+            chapterTitle: '第一幕 · 尘封重现',
+            variants: [
+              `在${placeTag}最新考古发掘中，一座保存清晰的${eraTag}重要城址与遗迹重见天日，瞬间轰动文博界。`,
+              `随着探方层层剥离，${eraTag}夯土城墙与生活遗存清晰显现，为${placeTag}古老历史补上关键一环。`,
+            ],
+            dataHighlight: { value: distTag, label: `${placeTag}与${refSite}空间实证关联` },
+            videoKeywords: ['china', 'mountain', 'fog'],
+            cameraMotion: 'dolly-in',
+          },
+          {
+            chapterTitle: '',
+            variants: [
+              `新发现城址与周边的${refSite}遥相呼应，证明早在${eraTag}，这片土地就已形成严密的城市聚落体系。`,
+              '从城垣走向、水利沟渠到出土器物纹饰，无一不印证当时高超的营建规制与社会组织能力。',
+            ],
+            videoKeywords: ['chinese', 'architecture', 'river'],
+            cameraMotion: 'pan-right',
+          },
+          {
+            chapterTitle: '第二幕 · 实证华夏',
+            variants: [
+              '这不是孤立的几件残片，而是把区域政治中心、手工业作坊与礼制文化连成一片的宏大文明网络。',
+              '每一层文化堆积都是最硬核的地下史书，有力回击了西方曾对中国早期文明史的种种傲慢质疑。',
+            ],
+            dataHighlight: { value: '地下实证', label: '城址格局与礼制文明清晰可考' },
+            videoKeywords: ['temple', 'china', 'clouds'],
+            cameraMotion: 'pan-left',
+          },
+          {
+            chapterTitle: '',
+            variants: [
+              `对于研究${placeTag}乃至整个东方早期建城史而言，这一发现将城市起源与演变的时间轴大幅推前并做实。`,
+              '三千多年前先民便已在此筑城立邦、冶铜制陶，这份深厚根脉一直延续到今天的现代都市。',
+            ],
+            videoKeywords: ['sunrise', 'river', 'mountain'],
+            cameraMotion: 'dolly-out',
+          },
+          {
+            chapterTitle: '第三幕 · 文脉永续',
+            variants: [
+              '从黄河流域到齐鲁巴蜀，近年一项项重磅考古突破，正拼出中华文明多元一体、源远流长的壮丽画卷。',
+              '只有读懂脚下这片土地埋藏了多少惊世传奇，才会发自内心地生出沉甸甸的文化自信。',
+            ],
+            dataHighlight: { value: '5000年+', label: '绵延未断的中华文明实证链条' },
+            videoKeywords: ['china', 'sunset', 'architecture'],
+            cameraMotion: 'crane-up',
+          },
+          {
+            chapterTitle: '',
+            variants: [
+              '泥土会掩埋砖瓦，却永远掩埋不了中华民族绵延数千年的创造力与文明基因。',
+              `记住${placeTag}这次震撼发现，我们走过的每一步，都站在无比厚重的五千年历史之上。`,
+            ],
+            videoKeywords: ['sky', 'china', 'lantern'],
+            cameraMotion: 'dramatic-zoom',
+          },
+        ],
+      };
+    }
+
     if (/郑和|西洋|丝绸|河西|张骞|大明/.test(t)) {
       return {
         englishTitle: 'THE SILK ROAD & TREASURE FLEET',
@@ -1310,6 +1587,51 @@ function buildEditorialTopicKit(topic: string, pillar: PillarId): EditorialTopic
   }
 
   if (pillar === 'huaxia-history') {
+    if (/考古|遗址|城址|商代|夏商|西周|三星堆|出土|文物|大辛庄|青铜|建城史/.test(t)) {
+      const f = extractTopicFacts(topic, '');
+      const city = f.places[0] || '济南';
+      const refSite = f.places[1] || '大辛庄遗址';
+      const dist = f.primaryMetric || '5公里';
+      return {
+        sourceNote: `史料与考古参考：${city}文物考古最新公报 · 华夏文明溯源`,
+        mapRoute: {
+          regionLabel: `${city}商代城址与${refSite}空间考古关联图`,
+          nodes: [
+            { name: `${city}新发现城址`, x: 26, y: 36, tag: '重磅商代城垣' },
+            { name: `${refSite}`, x: 52, y: 44, tag: `相距仅 ${dist}` },
+            { name: '齐鲁文化走廊', x: 74, y: 58, tag: '商代东方重镇群' },
+            { name: '中原殷墟王畿', x: 24, y: 74, tag: '礼制文脉一脉相承' },
+          ],
+        },
+        bars: [
+          { label: '空间距离', value: 25, display: `仅${dist}` },
+          { label: '历史跨度', value: 75, display: '3000年+' },
+          { label: '城址体系', value: 90, display: '东方重镇' },
+          { label: '文明实证', value: 100, display: '改写建城史', highlight: true },
+        ],
+        milestones: [
+          { year: '商代中晚期', title: '东方重镇营建', detail: `${city}一带已形成严密城垣与聚落中心` },
+          { year: '百年考古', title: `${refSite}奠定坐标`, detail: '证实商王朝经略东方的核心政治军事支点' },
+          { year: '最新突破', title: `距${refSite}${dist}再现城址`, detail: '补齐区域城市群格局与建城史关键实证' },
+          { year: '当代意义', title: '五千年文明实证链', detail: '地下实物与传世文献相互印证文化自信' },
+        ],
+        versus: {
+          leftTitle: '此前历史认知空白',
+          rightTitle: '本次考古重磅实证',
+          rows: [
+            { metric: '城市聚落形态', left: '单点遗址推演', right: `距${dist}双城联动呼应` },
+            { metric: '建城史时间轴', left: '文献记载简略', right: '三千年前城垣实物确证' },
+            { metric: '文明格局印证', left: '边缘区域猜测', right: '商代东方核心枢纽实锤' },
+          ],
+        },
+        specs: [
+          { label: `${city}早期建城史实证完整度`, value: '重大突破', percent: 96 },
+          { label: `与${refSite}空间聚落关联度`, value: `仅隔 ${dist}`, percent: 94 },
+          { label: '中华早期礼制文明连续性', value: '三千余年+', percent: 100 },
+        ],
+      };
+    }
+
     if (/郑和|西洋|丝绸|河西|张骞|大明/.test(t)) {
       return {
         sourceNote: '史料参考：《明史》《汉书》与海上丝路考古纪实',
@@ -1387,6 +1709,57 @@ function buildEditorialTopicKit(topic: string, pillar: PillarId): EditorialTopic
         { label: '古代水利与建筑智慧', value: '巧夺天工', percent: 97 },
         { label: '典籍诗词文化辐射力', value: '影响东亚', percent: 95 },
         { label: '中华文明历史连续性', value: '5000年+', percent: 100 },
+      ],
+    };
+  }
+
+  // china-tech: 优先匹配「绿电直连 / 新能源并网 / 风电光伏电站 / 储能 / MW / GW」
+  if (
+    /绿电|并网|负荷|MW|GW|千瓦|发电|电站|电网|储能|特高压|风电|光伏|新能源/.test(t) &&
+    !/汽车|智驾|比亚迪/.test(t)
+  ) {
+    const f = extractTopicFacts(topic, '');
+    const pCity = f.places[0] || '鄂尔多斯';
+    const pSite = f.places[1] || pCity;
+    const cap = f.primaryMetric || '1050MW';
+    const capNum = parseFloat(cap.replace(/[^0-9.]/g, '')) || 1050;
+    const org = f.org || '中国能源央企';
+    return {
+      sourceNote: `数据参考：${org}${pCity}项目核准公告 · 新型电力系统深度拆解`,
+      mapRoute: {
+        regionLabel: `${pCity}${pSite !== pCity ? `·${pSite}` : ''} ${cap} 并网型绿电直连空间拓扑`,
+        nodes: [
+          { name: `${pSite}风光基地`, x: 18, y: 26, tag: `配置 ${cap} 绿电` },
+          { name: '绿电直连专线', x: 44, y: 46, tag: '就近直供降线损' },
+          { name: `${pCity}新增负荷`, x: 68, y: 62, tag: '绿色高载能园区' },
+          { name: '国家电网主网', x: 82, y: 80, tag: '柔性并网稳压兜底' },
+        ],
+      },
+      bars: [
+        { label: '常规风场', value: 200, display: '200MW' },
+        { label: '区域光伏', value: 500, display: '500MW' },
+        { label: '大型基地', value: 800, display: '800MW' },
+        { label: `${pSite}获批`, value: Math.max(950, capNum), display: cap, highlight: true },
+      ],
+      milestones: [
+        { year: '传统阶段', title: '远距离外送受限', detail: '西部风光弃风弃光与跨省输电通道紧张并存' },
+        { year: '政策破冰', title: '绿电直连新机制', detail: '国家鼓励新能源就近直供新增工业负荷与算力中心' },
+        { year: '本次获批', title: `${org} ${cap} 落地${pSite}`, detail: '并网型绿电直连迈向吉瓦级商业化标杆规模' },
+        { year: '未来格局', title: '零碳实体工业底座', detail: '低成本稳定绿电构筑中国制造业全球核心护城河' },
+      ],
+      versus: {
+        leftTitle: '传统远距供电模式',
+        rightTitle: `${pCity}并网型绿电直连`,
+        rows: [
+          { metric: '绿电消纳路径', left: '长距外送损耗大', right: `${cap} 就近直供高消纳` },
+          { metric: '供电稳定性', left: '纯离网波动风险高', right: '专线直连 + 主网柔性兜底' },
+          { metric: '产业碳竞争力', left: '绿证溯源链路复杂', right: '物理直连清晰可溯降本增效' },
+        ],
+      },
+      specs: [
+        { label: `${pSite}新能源核准装机规模`, value: cap, percent: 96 },
+        { label: '新增工业负荷绿电直供匹配度', value: '高比例直连', percent: 92 },
+        { label: '大电网并网柔性调峰安全保障', value: '全天候稳供', percent: 98 },
       ],
     };
   }
@@ -1602,12 +1975,22 @@ function buildDiverseEightShotStoryboard(
 ): VideoStoryboard {
   const id = crypto.randomUUID().slice(0, 12);
   const cleanTitle = topic.trim();
-  const shortCover = makeCleanCoverTitle(cleanTitle);
-  const meta = PILLAR_REGISTRY.find((p) => p.id === pillar) ?? PILLAR_REGISTRY[0];
-  const pack = selectSubTrackPack(cleanTitle, pillar);
+  const effectivePillar = normalizePillarForTopic(cleanTitle, pillar);
+  const facts = extractTopicFacts(cleanTitle, summary);
+  const shortCover = facts.shortTitle;
+  const meta = PILLAR_REGISTRY.find((p) => p.id === effectivePillar) ?? PILLAR_REGISTRY[0];
+  const pack = selectSubTrackPack(cleanTitle, effectivePillar, facts);
 
   const bIdx = Math.max(0, batchNumber - 1);
-  const hookNarration = pack.hooks[bIdx % pack.hooks.length];
+  let hookNarration = pack.hooks[bIdx % pack.hooks.length];
+  // 通用强扣题校验：如果内置钩子未提到新闻的核心词/数字/地名，自动将真实新闻主题前置锚定！
+  const hookHasAnchor =
+    (facts.primaryMetric && hookNarration.includes(facts.primaryMetric)) ||
+    (facts.places[0] && hookNarration.includes(facts.places[0])) ||
+    hookNarration.includes(facts.shortTitle.slice(0, 5));
+  if (!hookHasAnchor) {
+    hookNarration = `${facts.shortTitle}！${hookNarration.slice(0, 32)}`;
+  }
   const outroNarration = pack.outros[bIdx % pack.outros.length];
 
   // 不同批次自动轮换镜头关键词顺序，确保连第一镜的检索维度都完全不同！
@@ -1656,15 +2039,15 @@ function buildDiverseEightShotStoryboard(
   ];
 
   const choreographedScenes = attachEditorialSpecs(
-    applyCinemaTwistChoreography(scenes, cleanTitle, pillar, batchNumber),
+    applyCinemaTwistChoreography(scenes, cleanTitle, effectivePillar, batchNumber),
     cleanTitle,
-    pillar,
+    effectivePillar,
     productionMode
   );
 
   return {
     id,
-    templateId: pillar,
+    templateId: effectivePillar,
     visualStyle,
     productionMode,
     targetFps,
@@ -1677,7 +2060,7 @@ function buildDiverseEightShotStoryboard(
     coverSubtitle: pack.coverSubtitle,
     coverBadge: meta.badgeText,
     voiceId,
-    bgmMood: pillar,
+    bgmMood: effectivePillar,
     batchNumber,
     scenes: choreographedScenes,
   };
@@ -1694,16 +2077,17 @@ export async function generateStoryboard(params: {
   batchNumber?: number;
 }): Promise<{ storyboard: VideoStoryboard; engine: 'ollama' | 'builtin' }> {
   const settings = store.getSettings();
-  const meta = PILLAR_REGISTRY.find((p) => p.id === params.templateId) ?? PILLAR_REGISTRY[0];
+  const effectivePillar = normalizePillarForTopic(params.topic, params.templateId);
+  const meta = PILLAR_REGISTRY.find((p) => p.id === effectivePillar) ?? PILLAR_REGISTRY[0];
   const visualStyle = params.visualStyle ?? meta.defaultStyle;
   const productionMode: ProductionMode = params.productionMode ?? settings.productionMode ?? 'hybrid-editorial';
   const targetFps: VideoFps = params.targetFps ?? settings.targetFps ?? 30;
   const batchNumber = params.batchNumber ?? store.nextBatchForTopic(params.topic);
   const voiceId =
     params.voiceId ??
-    (params.templateId === 'huaxia-history'
+    (effectivePillar === 'huaxia-history'
       ? settings.historyVoiceId
-      : params.templateId === 'china-tech'
+      : effectivePillar === 'china-tech'
       ? settings.techVoiceId
       : settings.defaultVoiceId);
   const summary = params.summary ?? '';
@@ -1732,7 +2116,7 @@ export async function generateStoryboard(params: {
             },
             {
               role: 'user',
-              content: buildFastCutPrompt(params.topic, summary, params.templateId, batchNumber),
+              content: buildFastCutPrompt(params.topic, summary, effectivePillar, batchNumber),
             },
           ],
           options: { temperature: batchNumber > 1 ? 0.85 : 0.72 },
@@ -1765,11 +2149,11 @@ export async function generateStoryboard(params: {
             applyCinemaTwistChoreography(
               scenes,
               data.title || params.topic,
-              params.templateId,
+              effectivePillar,
               batchNumber
             ),
             data.title || params.topic,
-            params.templateId,
+            effectivePillar,
             productionMode
           );
 
@@ -1777,7 +2161,7 @@ export async function generateStoryboard(params: {
             engine: 'ollama',
             storyboard: {
               id: crypto.randomUUID().slice(0, 12),
-              templateId: params.templateId,
+              templateId: effectivePillar,
               visualStyle,
               productionMode,
               targetFps,
@@ -1790,7 +2174,7 @@ export async function generateStoryboard(params: {
               coverSubtitle: data.coverSubtitle,
               coverBadge: data.coverBadge ?? meta.badgeText,
               voiceId,
-              bgmMood: params.templateId,
+              bgmMood: effectivePillar,
               batchNumber,
               scenes: choreographed,
             },
@@ -1807,7 +2191,7 @@ export async function generateStoryboard(params: {
     storyboard: buildDiverseEightShotStoryboard(
       params.topic,
       summary,
-      params.templateId,
+      effectivePillar,
       visualStyle,
       productionMode,
       targetFps,

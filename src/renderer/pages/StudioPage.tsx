@@ -202,6 +202,8 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         voiceId,
       });
       setDraftProject(proj);
+      setPillarId(proj.templateId);
+      setVoiceId(proj.storyboard.voiceId);
       setStoryboard({ ...proj.storyboard, productionMode, targetFps });
       await onProjectUpdated();
       onNotify(proj.statusMessage);

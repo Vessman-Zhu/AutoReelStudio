@@ -335,9 +335,9 @@ const GOOGLE_NEWS_QUERIES: Record<PillarId, Array<{ label: string; query: string
   ],
   'huaxia-history': [
     { label: '考古新发现', query: '考古发现 OR 出土文物 OR 三星堆 OR 遗址 OR 博物馆' },
-    { label: '盛唐宋明与文化遗产', query: '故宫 OR 敦煌 OR 大唐 OR 宋代 OR 丝绸之路 OR 非遗' },
+    { label: '盛唐宋明与文化遗产', query: '故宫 OR 敦煌 OR 盛唐 OR 宋代 OR 丝绸之路 OR 非遗' },
     { label: '中华古建与古代科技', query: '古建筑 OR 榫卯 OR 大运河 OR 都江堰 OR 古代科技 OR 青铜器' },
-    { label: '国宝文物与历史纪实', query: '国宝文物 OR 国家宝藏 OR 历史文化 OR 长城 OR 兵马俑' },
+    { label: '国宝文物与历史纪实', query: '国宝文物 OR 国家宝藏 OR 历史文化 OR 长城遗址 OR 兵马俑' },
   ],
   'china-tech': [
     { label: '中国航天与深空深海', query: '中国航天 OR 空间站 OR 探月 OR 北斗 OR 商业航天 OR 深海' },
@@ -357,10 +357,14 @@ const WEST_MATCH_REGEX =
   /美国|美债|美联储|华尔街|硅谷|波音|白宫|欧洲|欧盟|德国|法国|英国|日本|日元|韩国|三星|财阀|裁员|关厂|通胀|停摆|衰退|能源危机|基建|汽车巨头|关税|老龄化|生育率/;
 
 const HISTORY_MATCH_REGEX =
-  /考古|文物|遗址|故宫|紫禁城|敦煌|莫高窟|三星堆|兵马俑|万里长城|明长城|长城遗址|长城关口|长城保护|长城文化|丝绸之路|大运河|都江堰|青铜器|大唐|长安|宋代|北宋|明代|汉代|秦朝|非遗|博物馆|国宝|古建筑|榫卯|郑和|历史文化/;
+  /考古|文物|遗址|城址|商代|夏商|西周|故宫|紫禁城|敦煌|莫高窟|三星堆|兵马俑|万里长城|明长城|长城遗址|长城关口|长城保护|长城文化|丝绸之路|大运河|都江堰|青铜器|大唐盛世|大唐长安|盛唐|唐朝|唐代|宋代|北宋|明代|汉代|秦朝|非遗|博物馆|国宝|古建筑|榫卯|郑和|历史文化/;
 
 const TECH_MATCH_REGEX =
-  /中国航天|空间站|嫦娥|神舟|长征|火箭|北斗|天眼|高铁|复兴号|C919|大飞机|国产芯片|光刻|国产大模型|开源大模型|DeepSeek|人形机器人|具身智能|中国新能源|光伏|风电|固态电池|特高压|核聚变|人造太阳|国产量子|量子计算|深海|奋斗者|超级工程|自主研发|科研突破|中国智造|中国科技|中国制造|中国算力/;
+  /中国航天|空间站|嫦娥|神舟|长征|火箭|北斗|天眼|高铁|复兴号|C919|大飞机|国产芯片|光刻|国产大模型|开源大模型|DeepSeek|人形机器人|具身智能|新能源|绿电|光伏|风电|并网|电网|电力|储能|特高压|MW|GW|千瓦|大唐发电|大唐新能源|固态电池|核聚变|人造太阳|国产量子|量子计算|深海|奋斗者|超级工程|自主研发|科研突破|中国智造|中国科技|中国制造|中国算力/;
+
+// 现代电力/工业/新能源强排他词：命中这些词的标题绝不误判进历史赛道（如「大唐鄂尔多斯绿电」「长城汽车」）
+const MODERN_ENERGY_TECH_GUARD =
+  /新能源|绿电|光伏|风电|并网|负荷|MW|GW|千瓦|发电|电站|电网|储能|芯片|算力|大模型|机器人|汽车|航天|高铁|导弹|无人机|锂电|氢能|项目获批/i;
 
 function makeId(text: string): string {
   return crypto.createHash('md5').update(text).digest('hex').slice(0, 10);
@@ -445,9 +449,14 @@ async function fetchGoogleNewsForPillar(
         for (const item of items) {
           const parsed = parseGoogleNewsTitle(item.title ?? '', q.label);
           if (!isCleanTitle(parsed.title)) continue;
-          // 过滤偏离该赛道的标题
+          // 过滤偏离该赛道的标题（且严防「大唐新能源/绿电」等现代产业新闻误混入历史赛道！）
           if (pillar === 'west-insight' && !WEST_MATCH_REGEX.test(parsed.title)) continue;
-          if (pillar === 'huaxia-history' && !HISTORY_MATCH_REGEX.test(parsed.title)) continue;
+          if (
+            pillar === 'huaxia-history' &&
+            (!HISTORY_MATCH_REGEX.test(parsed.title) || MODERN_ENERGY_TECH_GUARD.test(parsed.title))
+          ) {
+            continue;
+          }
           if (pillar === 'china-tech' && !TECH_MATCH_REGEX.test(parsed.title)) continue;
 
           const summary = cleanSnippet(item.contentSnippet ?? item.content, `${q.label}最新热点：${parsed.title}`);
@@ -534,9 +543,10 @@ async function fetchBilibiliKnowledgeAndTech(now: string, used: Set<string>): Pr
           if (!isCleanTitle(title)) continue;
 
           let category: PillarId | null = null;
-          if (HISTORY_MATCH_REGEX.test(title)) category = 'huaxia-history';
-          else if (TECH_MATCH_REGEX.test(title)) category = 'china-tech';
-          else if (WEST_MATCH_REGEX.test(title)) category = 'west-insight';
+          if (TECH_MATCH_REGEX.test(title)) category = 'china-tech';
+          else if (HISTORY_MATCH_REGEX.test(title) && !MODERN_ENERGY_TECH_GUARD.test(title)) {
+            category = 'huaxia-history';
+          } else if (WEST_MATCH_REGEX.test(title)) category = 'west-insight';
           if (!category) continue;
 
           results.push({
