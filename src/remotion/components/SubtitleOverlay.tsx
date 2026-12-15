@@ -1,5 +1,5 @@
 import React from 'react';
-import { interpolate, useCurrentFrame } from 'remotion';
+import { interpolate, useCurrentFrame, useVideoConfig } from 'remotion';
 import type { PillarId, SceneItem } from '../../shared/types';
 import { getActiveSubtitle } from '../utils/timing';
 
@@ -20,8 +20,9 @@ export const SubtitleOverlay: React.FC<SubtitleOverlayProps> = ({
   isVertical,
 }) => {
   const frame = useCurrentFrame();
-  const text = getActiveSubtitle(scene, frame);
-  const opacity = interpolate(frame, [0, 6], [0, 1], { extrapolateRight: 'clamp' });
+  const { fps } = useVideoConfig();
+  const text = getActiveSubtitle(scene, frame, fps);
+  const opacity = interpolate(frame, [0, Math.round(fps * 0.2)], [0, 1], { extrapolateRight: 'clamp' });
 
   const isHistory = pillar === 'huaxia-history';
   const fontFamily = isHistory

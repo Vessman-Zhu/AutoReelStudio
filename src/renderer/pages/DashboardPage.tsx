@@ -60,7 +60,7 @@ export const DashboardPage: React.FC<DashboardProps> = ({
         <div>
           <h1 className="text-2xl font-bold text-white">三赛道正能量院线级全自动工作台</h1>
           <p className="text-sm text-zinc-400 mt-1">
-            欧美日韩深观察 + 辉煌华夏历史 + 中国当代科技 · 同步产出 24fps 电影双端成片与 4 格 AI 漫画
+            欧美日韩深观察 + 辉煌华夏历史 + 中国当代科技 · 30/60fps 母带超清 · 支持实拍混剪与纯 HTML 大片一键切换
           </p>
         </div>
         <div className="flex items-center gap-3">

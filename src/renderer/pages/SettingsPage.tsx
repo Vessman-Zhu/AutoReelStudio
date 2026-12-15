@@ -197,9 +197,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             detail: health?.browserFound ? 'Chrome/Edge就绪' : '未找到',
           },
           {
-            label: 'CPU 渲染算力',
+            label: '母带渲染规格',
             ok: true,
-            detail: `${health?.cpuCount ?? '-'} 线程 · 24fps`,
+            detail: `${health?.cpuCount ?? '-'} 线程 · ${form.targetFps ?? 30}fps PNG+CRF15`,
           },
         ].map((item, idx) => (
           <div
@@ -267,6 +267,41 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               onChange={(e) => setForm({ ...form, ollamaModel: e.target.value })}
               className="w-full px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-700 text-sm text-white"
             />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-4 pt-2">
+          <div>
+            <label className="text-xs text-zinc-400 block mb-1.5">默认视频制片模式（可在工坊一键切换）</label>
+            <select
+              value={form.productionMode ?? 'hybrid-editorial'}
+              onChange={(e) =>
+                setForm({
+                  ...form,
+                  productionMode: e.target.value as AppSettings['productionMode'],
+                })
+              }
+              className="w-full px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-700 text-sm text-white"
+            >
+              <option value="hybrid-editorial">实拍 × 全屏 HTML 奇观混剪（百万粉大 V 推荐）</option>
+              <option value="pure-html-motion">100% 纯 HTML 超清视觉大片（零外网素材 · 极速）</option>
+            </select>
+          </div>
+          <div>
+            <label className="text-xs text-zinc-400 block mb-1.5">默认视频输出帧率（PNG 无损帧 + CRF 15）</label>
+            <select
+              value={form.targetFps ?? 30}
+              onChange={(e) =>
+                setForm({
+                  ...form,
+                  targetFps: Number(e.target.value) === 60 ? 60 : 30,
+                })
+              }
+              className="w-full px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-700 text-sm text-white"
+            >
+              <option value={30}>30fps · 抖音/B站黄金流畅标准（推荐）</option>
+              <option value={60}>60fps · 丝绸级极致高刷（纯 HTML 模式极佳）</option>
+            </select>
           </div>
         </div>
 

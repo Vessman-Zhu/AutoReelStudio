@@ -4,6 +4,7 @@ import path from 'path';
 import type {
   PillarId,
   PipelineProgressEvent,
+  ProductionMode,
   ProjectStatus,
   VideoProject,
   VideoStoryboard,
@@ -20,6 +21,14 @@ export type ProgressListener = (event: PipelineProgressEvent) => void;
 const listeners = new Set<ProgressListener>();
 const activeControllers = new Map<string, AbortController>();
 
+const ACTIVE_STATUSES = new Set<ProjectStatus>([
+  'WRITING_SCRIPT',
+  'GENERATING_AUDIO',
+  'GENERATING_VISUALS',
+  'RENDERING_VIDEO',
+  'PUBLISHING',
+]);
+
 export function cancelProjectProduction(projectId?: string): { cancelled: number } {
   let cancelled = 0;
   if (projectId) {
@@ -28,10 +37,36 @@ export function cancelProjectProduction(projectId?: string): { cancelled: number
       ctrl.abort();
       cancelled++;
     }
+    const existing = store.getProject(projectId);
+    if (existing && ACTIVE_STATUSES.has(existing.status)) {
+      store.upsertProject({
+        ...existing,
+        status: 'PENDING',
+        progress: 0,
+        statusMessage: '已手动停止制作',
+        error: undefined,
+      });
+      emitProgress(existing.id, 'PENDING', 0, '已手动停止制作');
+      if (!ctrl) cancelled++;
+    }
   } else {
     for (const ctrl of activeControllers.values()) {
       ctrl.abort();
       cancelled++;
+    }
+    for (const p of store.getProjects()) {
+      if (ACTIVE_STATUSES.has(p.status)) {
+        const hadCtrl = activeControllers.has(p.id);
+        store.upsertProject({
+          ...p,
+          status: 'PENDING',
+          progress: 0,
+          statusMessage: '已手动停止制作',
+          error: undefined,
+        });
+        emitProgress(p.id, 'PENDING', 0, '已手动停止制作');
+        if (!hadCtrl) cancelled++;
+      }
     }
   }
   return { cancelled };
@@ -58,13 +93,18 @@ export async function createDraftProject(params: {
   source?: string;
   templateId: PillarId;
   visualStyle?: VisualStyle;
+  productionMode?: ProductionMode;
   voiceId?: string;
 }): Promise<VideoProject> {
+  const settings = store.getSettings();
+  const mode: ProductionMode = params.productionMode ?? settings.productionMode ?? 'hybrid-editorial';
   const { storyboard, engine } = await generateStoryboard({
     topic: params.topic,
     summary: params.summary,
     templateId: params.templateId,
     visualStyle: params.visualStyle,
+    productionMode: mode,
+    targetFps: settings.targetFps ?? 30,
     voiceId: params.voiceId,
   });
 
@@ -165,13 +205,24 @@ export async function runProjectRenderPipeline(
     );
 
     checkCancelled();
-    // 2. 逐镜 1 对 1 语义匹配真实动态 HD MP4 实拍流 + 情绪精准电影原声与丝滑转场音效
-    update('GENERATING_VISUALS', 34, '正在为每个镜头匹配专属高清动态 MP4 实拍流与电影原声...');
+    const productionMode: ProductionMode =
+      project.storyboard.productionMode ?? settings.productionMode ?? 'hybrid-editorial';
+    const targetFps = project.storyboard.targetFps ?? settings.targetFps ?? 30;
+
+    // 2. 按制片模式匹配超清实拍流 / 全屏 HTML 奇观 + 纯净电影原声配乐（零多余转场音效）
+    update(
+      'GENERATING_VISUALS',
+      34,
+      productionMode === 'pure-html-motion'
+        ? '正在装配 100% 纯 HTML 1080p 矢量奇观与纯净原声配乐...'
+        : '正在为实拍镜头匹配超清无重动态视频，并装配全屏 HTML 视觉奇观...'
+    );
     const [visualRes, audioPack] = await Promise.all([
       generateSceneVisuals({
         scenes: ttsResult.scenes,
         pillar: project.storyboard.templateId,
         visualStyle: project.storyboard.visualStyle,
+        productionMode,
         outDir: visualDir,
         topic: project.topic,
         projectId: project.id,
@@ -187,21 +238,24 @@ export async function runProjectRenderPipeline(
     checkCancelled();
     const readyStoryboard: VideoStoryboard = {
       ...project.storyboard,
+      productionMode,
+      targetFps,
       bgmPath: audioPack.bgmPath,
-      sfxBoomPath: audioPack.sfxBoomPath,
-      sfxWhooshPath: audioPack.sfxWhooshPath,
-      sfxRiserPath: audioPack.sfxRiserPath,
-      sfxImpactPath: audioPack.sfxImpactPath,
-      sfxGlitchPath: audioPack.sfxGlitchPath,
-      sfxDrumPath: audioPack.sfxDrumPath,
+      // 彻底移除多余转场音效
+      sfxBoomPath: undefined,
+      sfxWhooshPath: undefined,
+      sfxRiserPath: undefined,
+      sfxImpactPath: undefined,
+      sfxGlitchPath: undefined,
+      sfxDrumPath: undefined,
       scenes: visualRes.scenes,
     };
 
-    update('RENDERING_VIDEO', 54, '正在启动 Remotion 合成 24fps 真动态院线级短视频...', {
+    update('RENDERING_VIDEO', 54, `正在启动母带级超清渲染（${targetFps}fps · PNG无损帧 · CRF15）...`, {
       storyboard: readyStoryboard,
     });
 
-    // 3. Remotion 24fps 真动态合成渲染（支持随时通过「停止制作」中止）
+    // 3. Remotion 母带级超清合成渲染（支持随时通过「停止制作」中止）
     const outputs = await renderStoryboardAssets({
       storyboard: readyStoryboard,
       outputDir: projectDir,
@@ -213,10 +267,14 @@ export async function runProjectRenderPipeline(
       },
     });
 
+    const modeTag =
+      productionMode === 'pure-html-motion'
+        ? `100%纯HTML奇观×${visualRes.htmlShotCount}`
+        : `超清实拍×${visualRes.videoShotCount} + 全屏HTML奇观×${visualRes.htmlShotCount}`;
     const summaryTag = [
       ttsResult.usedNeuralTts ? '微软神经网络播音' : '本地人声',
-      `真动态视频镜头×${visualRes.videoShotCount}`,
-      '丝滑电影原声与转折音效',
+      modeTag,
+      `${targetFps}fps母带超清 · 纯净原声`,
     ].join(' · ');
 
     update('READY', 100, `院线级动态短视频已就绪（${summaryTag}）`, {

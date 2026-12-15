@@ -54,8 +54,8 @@ export const RemotionRoot: React.FC = () => {
         durationInFrames={240}
         defaultProps={{ storyboard: DEFAULT_STORYBOARD }}
         calculateMetadata={({ props }) => {
-          const { totalFrames } = computeTimeline((props as CompositionProps).storyboard);
-          return { durationInFrames: totalFrames };
+          const { totalFrames, fps } = computeTimeline((props as CompositionProps).storyboard);
+          return { durationInFrames: totalFrames, fps };
         }}
       />
       <Composition
@@ -67,8 +67,8 @@ export const RemotionRoot: React.FC = () => {
         durationInFrames={240}
         defaultProps={{ storyboard: DEFAULT_STORYBOARD }}
         calculateMetadata={({ props }) => {
-          const { totalFrames } = computeTimeline((props as CompositionProps).storyboard);
-          return { durationInFrames: totalFrames };
+          const { totalFrames, fps } = computeTimeline((props as CompositionProps).storyboard);
+          return { durationInFrames: totalFrames, fps };
         }}
       />
       <Still

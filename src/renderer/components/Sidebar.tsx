@@ -35,8 +35,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ active, onChange, activeTasksC
             <Sparkles size={19} className="text-white" />
           </div>
           <div>
-            <div className="font-bold text-sm tracking-wide text-white">AutoReel 2.0</div>
-            <div className="text-[11px] text-amber-300/90">院线质感 · 三赛道工场</div>
+            <div className="font-bold text-sm tracking-wide text-white">AutoReel 4.0</div>
+            <div className="text-[11px] text-amber-300/90">百万粉超清 · 双模式工场</div>
           </div>
         </div>
 
@@ -70,11 +70,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ active, onChange, activeTasksC
 
       <div className="rounded-xl bg-zinc-900/90 border border-zinc-800 p-3 text-xs text-zinc-400 space-y-1.5">
         <div className="flex items-center justify-between text-zinc-200 font-semibold">
-          <span>院线零成本管线</span>
+          <span>母带超清零成本管线</span>
           <span className="w-2 h-2 rounded-full bg-emerald-400" />
         </div>
         <p className="leading-relaxed text-[11px]">
-          FLUX.1 70mm 剧照/漫画 + 微软神经网络播音 + 交响电影原声 + 24fps 2.39:1 宽银幕。
+          实拍×HTML 奇观混剪 / 100% 纯 HTML 大片一键切换 · 30/60fps · PNG+CRF15 · 纯净无杂音。
         </p>
       </div>
     </aside>

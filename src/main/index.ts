@@ -6,6 +6,7 @@ import type {
   EnvironmentHealth,
   PillarId,
   PlatformId,
+  ProductionMode,
   VideoStoryboard,
   VisualStyle,
 } from '../shared/types';
@@ -204,6 +205,7 @@ function registerIpcHandlers(): void {
         source?: string;
         templateId: PillarId;
         visualStyle?: VisualStyle;
+        productionMode?: ProductionMode;
         voiceId?: string;
       }
     ) => createDraftProject(params)

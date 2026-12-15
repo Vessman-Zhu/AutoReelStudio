@@ -1,8 +1,39 @@
 export type PillarId = 'west-insight' | 'huaxia-history' | 'china-tech';
 export type TemplateId = PillarId;
 export type VisualStyle = 'cinema-documentary' | 'satire-comic';
+export type ProductionMode = 'hybrid-editorial' | 'pure-html-motion';
+export type VideoFps = 30 | 60;
 export type AspectRatio = '9:16' | '16:9';
 export type PlatformId = 'douyin' | 'bilibili';
+
+export type EditorialVisualKind =
+  | 'real-footage'
+  | 'editorial-hook'
+  | 'editorial-map'
+  | 'editorial-chart'
+  | 'editorial-timeline'
+  | 'editorial-versus'
+  | 'editorial-blueprint';
+
+export interface EditorialSceneSpec {
+  kind: EditorialVisualKind;
+  kicker: string;
+  headline: string;
+  subline?: string;
+  sourceNote?: string;
+  bars?: Array<{ label: string; value: number; display: string; highlight?: boolean }>;
+  milestones?: Array<{ year: string; title: string; detail: string }>;
+  versus?: {
+    leftTitle: string;
+    rightTitle: string;
+    rows: Array<{ metric: string; left: string; right: string }>;
+  };
+  mapRoute?: {
+    regionLabel: string;
+    nodes: Array<{ name: string; x: number; y: number; tag?: string }>;
+  };
+  specs?: Array<{ label: string; value: string; percent: number }>;
+}
 
 export type ProjectStatus =
   | 'PENDING'
@@ -74,7 +105,8 @@ export interface SceneItem {
   beatDropSilence?: boolean;     // 转折前 0.25s 抽离 BGM 制造真空静默再重音砸落
   moodShift?: SceneMoodShift;    // 单镜独立色彩情绪（驱动片中冷暖剧烈反转）
   compareData?: CompareDataSpec; // 动态对比数据（驱动数字狂飙 + 飙升/暴跌发光折线）
-  mediaType?: 'video' | 'image';
+  editorialSpec?: EditorialSceneSpec; // 百万粉大 V 全屏超清 HTML 视觉奇观配置
+  mediaType?: 'video' | 'image' | 'html';
   videoPath?: string;         // 真实动态 HD MP4 本地路径
   videoUrl?: string;          // 供 Remotion <OffthreadVideo> 播放的本地流 URL
   videoStartSec?: number;     // 裁剪起点秒数，精准取镜头最精彩片段
@@ -92,6 +124,8 @@ export interface VideoStoryboard {
   id: string;
   templateId: PillarId;
   visualStyle: VisualStyle;
+  productionMode?: ProductionMode; // 实拍×HTML奇观混剪 vs 100%纯HTML超清视觉大片
+  targetFps?: VideoFps;            // 30fps（抖音/B站黄金标准）或 60fps（极致丝滑高刷）
   title: string;
   englishTitle: string;
   hookText: string;
@@ -195,6 +229,8 @@ export interface AppSettings {
   browserExecutablePath: string;
   enableFluxAI: boolean;
   renderBothRatios: boolean;
+  productionMode: ProductionMode; // 全局默认制片模式（可在工坊一键切换）
+  targetFps: VideoFps;            // 全局默认帧率：30fps / 60fps
   generateComicStrip: boolean;   // 默认 false：专注视频本身，不再额外产出独立漫画图
   updateFeedUrl: string;         // 应用内更新服务器地址（支持 HTTP/HTTPS/OSS/局域网）
   autoCheckUpdates: boolean;     // 启动时自动检查更新

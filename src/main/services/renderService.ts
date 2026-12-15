@@ -153,13 +153,16 @@ export async function renderStoryboardAssets(params: {
 
     const hydrated: VideoStoryboard = {
       ...params.storyboard,
+      targetFps: params.storyboard.targetFps ?? settings.targetFps ?? 30,
+      productionMode: params.storyboard.productionMode ?? settings.productionMode ?? 'hybrid-editorial',
       bgmUrl: reg(params.storyboard.bgmPath),
-      sfxBoomUrl: reg(params.storyboard.sfxBoomPath),
-      sfxWhooshUrl: reg(params.storyboard.sfxWhooshPath),
-      sfxRiserUrl: reg(params.storyboard.sfxRiserPath),
-      sfxImpactUrl: reg(params.storyboard.sfxImpactPath),
-      sfxGlitchUrl: reg(params.storyboard.sfxGlitchPath),
-      sfxDrumUrl: reg(params.storyboard.sfxDrumPath),
+      // v4.0.0 彻底去掉多余转场音效，只留纯净神经网络人声 + 丝滑电影原声 BGM
+      sfxBoomUrl: undefined,
+      sfxWhooshUrl: undefined,
+      sfxRiserUrl: undefined,
+      sfxImpactUrl: undefined,
+      sfxGlitchUrl: undefined,
+      sfxDrumUrl: undefined,
       scenes: params.storyboard.scenes.map((s) => ({
         ...s,
         audioUrl: reg(s.audioPath),
@@ -208,9 +211,10 @@ export async function renderStoryboardAssets(params: {
     });
     outputs.verticalCoverPath = verticalCoverPath;
 
-    // 2. 9:16 抖音影院版动态 MP4
+    // 2. 9:16 抖音母带级超清动态 MP4（PNG 无损中间帧 + CRF 15 + BT.709 + 30/60fps）
     checkCancelled();
-    reportProgress(15, '正在渲染 9:16 抖音动态影院视频 (24fps)...');
+    const fpsLabel = hydrated.targetFps ?? 30;
+    reportProgress(15, `正在母带级渲染 9:16 抖音超清视频 (${fpsLabel}fps · CRF15)...`);
     const verticalComp = await selectComposition({
       serveUrl,
       id: 'AutoReelVertical',
@@ -223,9 +227,11 @@ export async function renderStoryboardAssets(params: {
       composition: verticalComp,
       serveUrl,
       codec: 'h264',
-      imageFormat: 'jpeg',
-      jpegQuality: 90,
-      x264Preset: 'veryfast',
+      imageFormat: 'png',
+      crf: 15,
+      x264Preset: 'fast',
+      pixelFormat: 'yuv420p',
+      colorSpace: 'bt709',
       outputLocation: verticalVideoPath,
       inputProps,
       concurrency: Math.max(1, settings.renderConcurrency),
@@ -235,12 +241,15 @@ export async function renderStoryboardAssets(params: {
       onProgress: ({ progress }) => {
         const base = 15;
         const span = renderBoth ? 42 : 83;
-        reportProgress(Math.round(base + progress * span), '正在渲染 9:16 抖音动态影院视频...');
+        reportProgress(
+          Math.round(base + progress * span),
+          `正在母带级渲染 9:16 抖音超清视频 (${fpsLabel}fps)...`
+        );
       },
     });
     outputs.verticalVideoPath = verticalVideoPath;
 
-    // 3. 16:9 B站 2.39:1 宽银幕电影封面 + 动态 MP4
+    // 3. 16:9 B站 2.39:1 宽银幕电影封面 + 母带级超清 MP4
     if (renderBoth) {
       checkCancelled();
       reportProgress(60, '正在生成 16:9 B站宽银幕电影封面...');
@@ -263,7 +272,7 @@ export async function renderStoryboardAssets(params: {
       outputs.horizontalCoverPath = horizontalCoverPath;
 
       checkCancelled();
-      reportProgress(64, '正在渲染 16:9 B站 2.39:1 院线宽银幕动态视频...');
+      reportProgress(64, `正在母带级渲染 16:9 B站超清视频 (${fpsLabel}fps · CRF15)...`);
       const horizontalComp = await selectComposition({
         serveUrl,
         id: 'AutoReelHorizontal',
@@ -276,9 +285,11 @@ export async function renderStoryboardAssets(params: {
         composition: horizontalComp,
         serveUrl,
         codec: 'h264',
-        imageFormat: 'jpeg',
-        jpegQuality: 90,
-        x264Preset: 'veryfast',
+        imageFormat: 'png',
+        crf: 15,
+        x264Preset: 'fast',
+        pixelFormat: 'yuv420p',
+        colorSpace: 'bt709',
         outputLocation: horizontalVideoPath,
         inputProps,
         concurrency: Math.max(1, settings.renderConcurrency),
@@ -286,7 +297,10 @@ export async function renderStoryboardAssets(params: {
         chromiumOptions,
         cancelSignal,
         onProgress: ({ progress }) => {
-          reportProgress(Math.round(64 + progress * 34), '正在渲染 16:9 B站院线宽银幕视频...');
+          reportProgress(
+            Math.round(64 + progress * 34),
+            `正在母带级渲染 16:9 B站超清视频 (${fpsLabel}fps)...`
+          );
         },
       });
       outputs.horizontalVideoPath = horizontalVideoPath;

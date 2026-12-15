@@ -72,12 +72,12 @@ export const KineticDataCard: React.FC<KineticDataCardProps> = ({
       <div
         style={{
           position: 'absolute',
-          top: isVertical ? 204 : 136,
-          right: isVertical ? 48 : 72,
+          top: isVertical ? 1168 : 136,
+          right: isVertical ? 56 : 72,
           zIndex: 27,
           opacity: hudSpring,
           transform: `translateX(${interpolate(hudSpring, [0, 1], [34, 0])}px)`,
-          width: isVertical ? 420 : 390,
+          width: isVertical ? 460 : 390,
           padding: '14px 18px',
           borderRadius: 14,
           background: 'linear-gradient(135deg, rgba(6,8,14,0.92), rgba(15,20,32,0.86))',
@@ -174,14 +174,14 @@ export const KineticDataCard: React.FC<KineticDataCardProps> = ({
     <div
       style={{
         position: 'absolute',
-        top: isVertical ? 112 : 134,
-        right: isVertical ? 54 : 74,
+        top: isVertical ? 1174 : 134,
+        right: isVertical ? 56 : 74,
         zIndex: 25,
         opacity: hudSpring,
         transform: `translateY(${interpolate(hudSpring, [0, 1], [14, 0])}px)`,
         textAlign: 'right',
-        padding: '8px 18px',
-        background: 'linear-gradient(90deg, transparent, rgba(0,0,0,0.66))',
+        padding: '10px 20px',
+        background: 'linear-gradient(90deg, transparent, rgba(0,0,0,0.68))',
         borderRight: `3px solid ${accent}`,
       }}
     >

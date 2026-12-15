@@ -96,6 +96,8 @@ function createDefaultDb(): DatabaseSchema {
       browserExecutablePath: detectSystemBrowser(),
       enableFluxAI: false,
       renderBothRatios: true,
+      productionMode: 'hybrid-editorial',
+      targetFps: 30,
       generateComicStrip: false,
       updateFeedUrl: 'https://github.com/Vessman-Zhu/AutoReelStudio/releases/latest/download',
       autoCheckUpdates: true,
@@ -135,9 +137,33 @@ class LocalStore {
     try {
       const raw = fs.readFileSync(DB_FILE, 'utf-8');
       const parsed = JSON.parse(raw) as Partial<DatabaseSchema>;
-      return {
+      const inProgressStatuses = new Set([
+        'WRITING_SCRIPT',
+        'GENERATING_AUDIO',
+        'GENERATING_VISUALS',
+        'RENDERING_VIDEO',
+        'PUBLISHING',
+      ]);
+      let healedZombie = false;
+      const healedProjects = Array.isArray(parsed.projects)
+        ? parsed.projects.map((p) => {
+            if (inProgressStatuses.has(p.status)) {
+              healedZombie = true;
+              return {
+                ...p,
+                status: 'PENDING' as const,
+                progress: 0,
+                statusMessage: '上次应用退出时制作已中断，可重新渲染或删除',
+                updatedAt: new Date().toISOString(),
+              };
+            }
+            return p;
+          })
+        : [];
+      const merged: DatabaseSchema = {
         ...defaults,
         ...parsed,
+        projects: healedProjects,
         usedMediaHistory: Array.isArray(parsed.usedMediaHistory) ? parsed.usedMediaHistory : [],
         pillarBgmCursor: { ...defaults.pillarBgmCursor, ...(parsed.pillarBgmCursor ?? {}) },
         topicBatchCount: { ...(parsed.topicBatchCount ?? {}) },
@@ -150,6 +176,10 @@ class LocalStore {
           bilibili: { ...defaults.accounts.bilibili, ...(parsed.accounts?.bilibili ?? {}) },
         },
       };
+      if (healedZombie) {
+        this.saveRaw(merged);
+      }
+      return merged;
     } catch {
       return defaults;
     }

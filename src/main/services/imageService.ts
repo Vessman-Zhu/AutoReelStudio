@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import type { PillarId, SceneItem, VisualStyle } from '../../shared/types';
+import type { PillarId, ProductionMode, SceneItem, VisualStyle } from '../../shared/types';
 import { store, type MediaUsageRecord } from '../store/db';
 
 const BROWSER_UA =
@@ -186,6 +186,47 @@ async function searchMixkitVideosPage(keyword: string, page = 1): Promise<string
 }
 
 async function downloadMixkitClip(mp4Url: string, cacheDir: string): Promise<string | null> {
+  const hdUrl = mp4Url.replace(/-720\.mp4$/i, '-1080.mp4');
+  const hdId = getMixkitMediaId(mp4Url).replace('_720.mp4', '_1080.mp4');
+  const hdLocalPath = path.join(cacheDir, hdId);
+
+  if (fs.existsSync(hdLocalPath) && fs.statSync(hdLocalPath).size > 200_000) {
+    return hdLocalPath;
+  }
+
+  // 优先探测 1080p 原片（存在且体积 <= 45MB 时直接拉取超清 1080p，大幅提升画面清晰度）
+  if (hdUrl !== mp4Url) {
+    try {
+      const hCtrl = new AbortController();
+      const hTimer = setTimeout(() => hCtrl.abort(), 4500);
+      const headRes = await fetch(hdUrl, {
+        method: 'HEAD',
+        headers: { 'User-Agent': BROWSER_UA },
+        signal: hCtrl.signal,
+      });
+      clearTimeout(hTimer);
+      const len = Number(headRes.headers.get('content-length') ?? '0');
+      if (headRes.ok && len > 200_000 && len <= 45_000_000) {
+        const dlCtrl = new AbortController();
+        const dlTimer = setTimeout(() => dlCtrl.abort(), 32000);
+        const dlRes = await fetch(hdUrl, {
+          headers: { 'User-Agent': BROWSER_UA },
+          signal: dlCtrl.signal,
+        });
+        clearTimeout(dlTimer);
+        if (dlRes.ok) {
+          const buf = Buffer.from(await dlRes.arrayBuffer());
+          if (buf.length > 200_000) {
+            fs.writeFileSync(hdLocalPath, buf);
+            return hdLocalPath;
+          }
+        }
+      }
+    } catch {
+      // 平滑回退 720p
+    }
+  }
+
   const fileName = getMixkitMediaId(mp4Url);
   const localPath = path.join(cacheDir, fileName);
 
@@ -278,15 +319,16 @@ async function fetchUnusedNasaVideoClip(
         clearTimeout(mTimer);
         if (!manifestRes.ok) continue;
         const assets = (await manifestRes.json()) as string[];
+        // 严格优先 1080p 超清版本（~large / ~orig / ~medium），彻底淘汰低清 ~mobile / ~small！
         const mp4Url =
-          assets.find((u) => u.endsWith('~mobile.mp4')) ||
+          assets.find((u) => u.endsWith('~large.mp4')) ||
           assets.find((u) => u.endsWith('~medium.mp4')) ||
-          assets.find((u) => u.endsWith('~small.mp4')) ||
-          assets.find((u) => u.endsWith('.mp4'));
+          assets.find((u) => u.endsWith('~orig.mp4')) ||
+          assets.find((u) => u.endsWith('.mp4') && !/~(mobile|small)\.mp4$/i.test(u));
         if (!mp4Url) continue;
 
         const dlCtrl = new AbortController();
-        const dlTimer = setTimeout(() => dlCtrl.abort(), 18000);
+        const dlTimer = setTimeout(() => dlCtrl.abort(), 24000);
         const dlRes = await fetch(mp4Url, {
           headers: { 'User-Agent': COMPLIANT_UA },
           signal: dlCtrl.signal,
@@ -295,7 +337,7 @@ async function fetchUnusedNasaVideoClip(
         if (!dlRes.ok) continue;
 
         const buf = Buffer.from(await dlRes.arrayBuffer());
-        if (buf.length < 80_000 || buf.length > 25_000_000) continue;
+        if (buf.length < 150_000 || buf.length > 45_000_000) continue;
 
         fs.writeFileSync(localPath, buf);
         return { localPath, mediaId };
@@ -408,13 +450,37 @@ export async function generateSceneVisuals(params: {
   scenes: SceneItem[];
   pillar: PillarId;
   visualStyle: VisualStyle;
+  productionMode?: ProductionMode;
   outDir: string;
   topic?: string;
   projectId?: string;
   batchNumber?: number;
   onProgress?: (completed: number, total: number, detail: string) => void;
-}): Promise<{ scenes: SceneItem[]; videoShotCount: number; imageFallbackCount: number }> {
+}): Promise<{ scenes: SceneItem[]; videoShotCount: number; htmlShotCount: number; imageFallbackCount: number }> {
   fs.mkdirSync(params.outDir, { recursive: true });
+  const mode: ProductionMode = params.productionMode ?? 'hybrid-editorial';
+
+  // 100% 纯 HTML 超清视觉大片模式：零外网视频下载，全部镜头由原生 1080p 矢量 HTML/SVG 奇观驱动
+  if (mode === 'pure-html-motion') {
+    const htmlScenes: SceneItem[] = params.scenes.map((scene, idx) => {
+      params.onProgress?.(
+        idx + 1,
+        params.scenes.length,
+        `镜头 ${idx + 1}/${params.scenes.length}：纯 HTML 1080p 矢量奇观就绪`
+      );
+      return {
+        ...scene,
+        mediaType: 'html',
+      };
+    });
+    return {
+      scenes: htmlScenes,
+      videoShotCount: 0,
+      htmlShotCount: htmlScenes.length,
+      imageFallbackCount: 0,
+    };
+  }
+
   const sharedVideoCache = path.join(store.getSettings().outputDir, '_video_cache');
   fs.mkdirSync(sharedVideoCache, { recursive: true });
 
@@ -429,6 +495,7 @@ export async function generateSceneVisuals(params: {
 
   const updated: SceneItem[] = [];
   let videoShotCount = 0;
+  let htmlShotCount = 0;
   let imageFallbackCount = 0;
 
   // 打乱赛道扩展关键词池，让每个视频与每个批次探索不同分类维度
@@ -438,6 +505,18 @@ export async function generateSceneVisuals(params: {
 
   for (let i = 0; i < params.scenes.length; i++) {
     const scene = params.scenes[i];
+
+    // 混剪模式下：属于全屏 HTML 矢量奇观（地图/数据大屏/时间轴/对比矩阵/蓝图）的镜头直接跳过外网视频抓取
+    if (scene.editorialSpec && scene.editorialSpec.kind !== 'real-footage') {
+      htmlShotCount++;
+      updated.push({ ...scene, mediaType: 'html' });
+      params.onProgress?.(
+        i + 1,
+        params.scenes.length,
+        `镜头 ${i + 1}/${params.scenes.length}：全屏超清 HTML 奇观（${scene.editorialSpec.kicker}）`
+      );
+      continue;
+    }
 
     // 若用户已在工坊手动导入本地自定义画面，直接尊重
     if (scene.imagePath && fs.existsSync(scene.imagePath) && fs.statSync(scene.imagePath).size > 12000) {
@@ -544,5 +623,5 @@ export async function generateSceneVisuals(params: {
   // 立即落盘记录本次全部已用素材，保证下一条视频或下一批次绝对 0 重复！
   store.recordMediaUsage(newlyUsedRecords);
 
-  return { scenes: updated, videoShotCount, imageFallbackCount };
+  return { scenes: updated, videoShotCount, htmlShotCount, imageFallbackCount };
 }

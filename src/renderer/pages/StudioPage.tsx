@@ -16,23 +16,47 @@ import {
   PILLAR_REGISTRY,
   VOICE_OPTIONS,
   type AspectRatio,
+  type EditorialVisualKind,
   type PillarId,
+  type ProductionMode,
   type TopicCandidate,
   type TwistEffectType,
+  type VideoFps,
   type VideoProject,
   type VideoStoryboard,
   type VisualStyle,
 } from '../../shared/types';
 
 const TWIST_OPTIONS: Array<{ id: TwistEffectType; label: string }> = [
-  { id: 'smooth-cut', label: '平滑电影快切' },
-  { id: 'glitch-rip', label: '⚡ 现实故障撕裂' },
-  { id: 'split-slam', label: '⚡ 双屏对立撞击' },
-  { id: 'ink-bleed', label: '⚡ 东方水墨晕染' },
-  { id: 'golden-portal', label: '⚡ 鎏金时空光门' },
-  { id: 'hologram-scan', label: '⚡ 全息激光扫描' },
-  { id: 'hyper-warp', label: '⚡ 超光速虫洞拉镜' },
-  { id: 'shatter-reveal', label: '⚡ 百叶切片重组' },
+  { id: 'smooth-cut', label: '平滑淡入快切' },
+  { id: 'glitch-rip', label: '斜切撕屏转场' },
+  { id: 'split-slam', label: '双屏对撞转场' },
+  { id: 'ink-bleed', label: '水墨晕染展开' },
+  { id: 'golden-portal', label: '鎏金光门穿越' },
+  { id: 'hologram-scan', label: '全息激光扫描' },
+  { id: 'hyper-warp', label: '极速拉镜跃迁' },
+  { id: 'shatter-reveal', label: '百叶切片重组' },
+];
+
+const VISUAL_KIND_OPTIONS: Array<{ id: EditorialVisualKind; label: string }> = [
+  { id: 'real-footage', label: '超清实拍画框' },
+  { id: 'editorial-map', label: 'HTML 动态地图' },
+  { id: 'editorial-chart', label: 'HTML 数据大屏' },
+  { id: 'editorial-timeline', label: 'HTML 时间轴' },
+  { id: 'editorial-versus', label: 'HTML 对比矩阵' },
+  { id: 'editorial-blueprint', label: 'HTML 蓝图卷轴' },
+  { id: 'editorial-hook', label: 'HTML 杂志封面' },
+];
+
+const PURE_HTML_CYCLE: EditorialVisualKind[] = [
+  'editorial-hook',
+  'editorial-blueprint',
+  'editorial-map',
+  'editorial-timeline',
+  'editorial-chart',
+  'editorial-versus',
+  'editorial-blueprint',
+  'editorial-hook',
 ];
 import { VideoRouter } from '../../remotion/Root';
 import { FPS, computeTimeline } from '../../remotion/utils/timing';
@@ -55,6 +79,8 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const [summaryInput, setSummaryInput] = useState('');
   const [pillarId, setPillarId] = useState<PillarId>('huaxia-history');
   const [visualStyle, setVisualStyle] = useState<VisualStyle>('cinema-documentary');
+  const [productionMode, setProductionMode] = useState<ProductionMode>('hybrid-editorial');
+  const [targetFps, setTargetFps] = useState<VideoFps>(30);
   const [voiceId, setVoiceId] = useState('zh-CN-YunjianNeural');
   const [previewRatio, setPreviewRatio] = useState<AspectRatio>('16:9');
   const [refreshing, setRefreshing] = useState(false);
@@ -112,6 +138,54 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     }
   };
 
+  const handleSwitchProductionMode = (nextMode: ProductionMode) => {
+    setProductionMode(nextMode);
+    if (!storyboard) return;
+    const hybridHtmlMap: Record<number, EditorialVisualKind> = {
+      2: 'editorial-map',
+      4: storyboard.templateId === 'huaxia-history' ? 'editorial-versus' : 'editorial-chart',
+      6: storyboard.templateId === 'china-tech' ? 'editorial-blueprint' : 'editorial-timeline',
+    };
+    const nextScenes = storyboard.scenes.map((s, idx) => {
+      const nextKind: EditorialVisualKind =
+        nextMode === 'pure-html-motion'
+          ? s.editorialSpec && s.editorialSpec.kind !== 'real-footage'
+            ? s.editorialSpec.kind
+            : PURE_HTML_CYCLE[idx % PURE_HTML_CYCLE.length]
+          : hybridHtmlMap[idx] ?? 'real-footage';
+      return {
+        ...s,
+        mediaType: nextKind === 'real-footage' ? ('video' as const) : ('html' as const),
+        editorialSpec: s.editorialSpec
+          ? { ...s.editorialSpec, kind: nextKind }
+          : {
+              kind: nextKind,
+              kicker: s.chapterTitle || '深度专题',
+              headline: s.impactHeadline || storyboard.title,
+            },
+      };
+    });
+    setStoryboard({
+      ...storyboard,
+      productionMode: nextMode,
+      targetFps,
+      scenes: nextScenes,
+    });
+    onNotify(
+      nextMode === 'pure-html-motion'
+        ? '已一键切换为「100% 纯 HTML 超清视觉大片」（右侧实时预览已同步）'
+        : '已一键切换为「实拍 × 全屏 HTML 奇观混剪」（右侧实时预览已同步）'
+    );
+  };
+
+  const handleSwitchFps = (nextFps: VideoFps) => {
+    setTargetFps(nextFps);
+    if (storyboard) {
+      setStoryboard({ ...storyboard, targetFps: nextFps });
+    }
+    onNotify(`已切换输出帧率为 ${nextFps}fps`);
+  };
+
   const handleGenerateScript = async () => {
     if (!topicInput.trim()) {
       onNotify('请先输入选题或从左侧三大赛道选题库选择一条');
@@ -124,10 +198,11 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         summary: summaryInput.trim(),
         templateId: pillarId,
         visualStyle,
+        productionMode,
         voiceId,
       });
       setDraftProject(proj);
-      setStoryboard(proj.storyboard);
+      setStoryboard({ ...proj.storyboard, productionMode, targetFps });
       await onProjectUpdated();
       onNotify(proj.statusMessage);
     } catch (err) {
@@ -300,34 +375,34 @@ export const StudioPage: React.FC<StudioPageProps> = ({
             })}
           </div>
 
-          {/* 视觉风格切换：院线电影纪录片 vs AI 辛辣讽刺漫画 */}
+          {/* 双模式一键切换：实拍×全屏HTML奇观混剪 vs 100%纯HTML超清视觉大片 */}
           <div className="grid grid-cols-2 gap-2.5">
             <button
-              onClick={() => setVisualStyle('cinema-documentary')}
+              onClick={() => handleSwitchProductionMode('hybrid-editorial')}
               className={`p-2.5 rounded-xl border text-left flex items-center gap-2.5 transition ${
-                visualStyle === 'cinema-documentary'
-                  ? 'bg-sky-500/15 border-sky-500/70 text-white'
-                  : 'bg-zinc-900/70 border-zinc-800 text-zinc-400'
+                productionMode === 'hybrid-editorial'
+                  ? 'bg-sky-500/15 border-sky-400 text-white shadow-sm shadow-sky-500/20'
+                  : 'bg-zinc-900/70 border-zinc-800 text-zinc-400 hover:border-zinc-700'
               }`}
             >
               <Clapperboard size={16} className="text-sky-400 shrink-0" />
               <div>
-                <div className="text-xs font-semibold">IMAX 70mm 院线纪录片</div>
-                <div className="text-[10px] text-zinc-400">2.39:1 宽银幕 · 电影质感</div>
+                <div className="text-xs font-bold">实拍 × HTML 奇观混剪</div>
+                <div className="text-[10px] text-zinc-400">百万粉大 V 推荐 · 1:1 超清画框 + 地图/数据</div>
               </div>
             </button>
             <button
-              onClick={() => setVisualStyle('satire-comic')}
+              onClick={() => handleSwitchProductionMode('pure-html-motion')}
               className={`p-2.5 rounded-xl border text-left flex items-center gap-2.5 transition ${
-                visualStyle === 'satire-comic'
-                  ? 'bg-rose-500/15 border-rose-500/70 text-white'
-                  : 'bg-zinc-900/70 border-zinc-800 text-zinc-400'
+                productionMode === 'pure-html-motion'
+                  ? 'bg-amber-500/15 border-amber-400 text-white shadow-sm shadow-amber-500/20'
+                  : 'bg-zinc-900/70 border-zinc-800 text-zinc-400 hover:border-zinc-700'
               }`}
             >
-              <Palette size={16} className="text-rose-400 shrink-0" />
+              <Palette size={16} className="text-amber-400 shrink-0" />
               <div>
-                <div className="text-xs font-semibold">AI 正能量/讽刺漫画</div>
-                <div className="text-[10px] text-zinc-400">手绘墨线视觉隐喻 · 同步出4格漫</div>
+                <div className="text-xs font-bold">100% 纯 HTML 超清大片</div>
+                <div className="text-[10px] text-zinc-400">原生 1080p 矢量地图/图表/时间轴 · 极速出片</div>
               </div>
             </button>
           </div>
@@ -365,7 +440,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                 2. {storyboard.scenes.length} 镜头快切脚本与动态素材关键词
               </h3>
               <span className="text-xs text-amber-400">
-                24fps 真动态视频 · 预估 {timeline?.totalDurationSeconds ?? 0}s
+                {timeline?.fps ?? targetFps}fps PNG+CRF15 超清 · 预估 {timeline?.totalDurationSeconds ?? 0}s
               </span>
             </div>
 
@@ -418,15 +493,39 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                     className="w-full px-2.5 py-1 rounded-lg bg-zinc-950 border border-zinc-800/80 text-[11px] text-cyan-300 focus:outline-none"
                     placeholder="动态实拍视频英文检索词（逗号分隔，如 rocket launch, space）"
                   />
-                  {idx > 0 && (
-                    <div className="flex items-center gap-2 pt-0.5 flex-wrap">
+                  <div className="flex items-center gap-2 pt-0.5 flex-wrap">
+                    <select
+                      value={scene.editorialSpec?.kind ?? (productionMode === 'pure-html-motion' ? 'editorial-hook' : 'real-footage')}
+                      onChange={(e) => {
+                        const nextKind = e.target.value as EditorialVisualKind;
+                        updateScene(idx, {
+                          mediaType: nextKind === 'real-footage' ? 'video' : 'html',
+                          editorialSpec: scene.editorialSpec
+                            ? { ...scene.editorialSpec, kind: nextKind }
+                            : {
+                                kind: nextKind,
+                                kicker: scene.chapterTitle || '深度专题',
+                                headline: scene.impactHeadline || storyboard.title,
+                              },
+                        });
+                      }}
+                      className="px-2 py-1 rounded-lg bg-zinc-950 border border-sky-500/40 text-[11px] text-sky-200 focus:outline-none"
+                      title="切换该镜头使用超清实拍画框或全屏 HTML 视觉奇观"
+                    >
+                      {VISUAL_KIND_OPTIONS.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                    {idx > 0 && (
                       <select
                         value={scene.twistEffect ?? 'smooth-cut'}
                         onChange={(e) =>
                           updateScene(idx, { twistEffect: e.target.value as TwistEffectType })
                         }
                         className="px-2 py-1 rounded-lg bg-zinc-950 border border-amber-500/35 text-[11px] text-amber-200 focus:outline-none"
-                        title="切换该镜头切入时的电影级视觉转折特效"
+                        title="切换该镜头切入时的视觉转场效果（纯净无多余音效）"
                       >
                         {TWIST_OPTIONS.map((opt) => (
                           <option key={opt.id} value={opt.id}>
@@ -434,25 +533,16 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                           </option>
                         ))}
                       </select>
-                      <label className="flex items-center gap-1 text-[11px] text-zinc-400 cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(scene.beatDropSilence)}
-                          onChange={(e) => updateScene(idx, { beatDropSilence: e.target.checked })}
-                          className="accent-amber-500"
-                        />
-                        丝滑呼吸重音
-                      </label>
-                      {scene.twistEffect && scene.twistEffect !== 'smooth-cut' && (
-                        <input
-                          value={scene.impactHeadline ?? ''}
-                          onChange={(e) => updateScene(idx, { impactHeadline: e.target.value })}
-                          placeholder="转折冲击大字（如：真相骤然反转）"
-                          className="flex-1 min-w-[130px] px-2 py-1 rounded-lg bg-zinc-950 border border-zinc-800 text-[11px] text-rose-200 focus:outline-none"
-                        />
-                      )}
-                    </div>
-                  )}
+                    )}
+                    {idx > 0 && scene.twistEffect && scene.twistEffect !== 'smooth-cut' && (
+                      <input
+                        value={scene.impactHeadline ?? ''}
+                        onChange={(e) => updateScene(idx, { impactHeadline: e.target.value })}
+                        placeholder="转场章节点标（如：数据拆解）"
+                        className="flex-1 min-w-[120px] px-2 py-1 rounded-lg bg-zinc-950 border border-zinc-800 text-[11px] text-zinc-200 focus:outline-none"
+                      />
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -465,8 +555,8 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               >
                 {rendering ? <Loader2 size={16} className="animate-spin" /> : <Sparkles size={16} />}
                 {rendering
-                  ? '正在拉取动态实拍视频、丝滑混音并渲染大片...'
-                  : '一键出片（8镜头真动态视频 + 丝滑电影配乐与转折音效）'}
+                  ? `正在母带级超清渲染（${targetFps}fps · PNG+CRF15）...`
+                  : `一键出片（${productionMode === 'pure-html-motion' ? '100% 纯 HTML 超清大片' : '实拍 × HTML 奇观混剪'} · ${targetFps}fps 纯净原声）`}
               </button>
               {rendering && (
                 <button
@@ -481,10 +571,25 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         )}
       </div>
 
-      {/* 右列：Remotion 24fps 院线实时预览 */}
+      {/* 右列：Remotion 30/60fps 院线实时预览 */}
       <div className="col-span-4 rounded-2xl bg-[#13131a] border border-zinc-800/80 p-4 flex flex-col items-center justify-between max-h-[calc(100vh-4rem)]">
-        <div className="w-full flex items-center justify-between mb-3">
-          <span className="text-sm font-semibold text-white">院线画布实时预览 (24fps)</span>
+        <div className="w-full flex items-center justify-between gap-2 mb-3 flex-wrap">
+          <div className="flex items-center gap-2">
+            <span className="text-sm font-semibold text-white">超清实时预览</span>
+            <div className="flex rounded-lg bg-zinc-900 p-0.5 border border-zinc-800">
+              {([30, 60] as const).map((f) => (
+                <button
+                  key={f}
+                  onClick={() => handleSwitchFps(f)}
+                  className={`px-2 py-0.5 rounded text-[11px] font-mono ${
+                    targetFps === f ? 'bg-sky-500 text-black font-bold' : 'text-zinc-400'
+                  }`}
+                >
+                  {f}fps
+                </button>
+              ))}
+            </div>
+          </div>
           <div className="flex rounded-lg bg-zinc-900 p-1 border border-zinc-800">
             <button
               onClick={() => setPreviewRatio('16:9')}
@@ -492,7 +597,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                 previewRatio === '16:9' ? 'bg-amber-500 text-black font-bold' : 'text-zinc-400'
               }`}
             >
-              <Monitor size={13} /> B站 2.39:1
+              <Monitor size={13} /> B站 16:9
             </button>
             <button
               onClick={() => setPreviewRatio('9:16')}
@@ -516,10 +621,11 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               }
             >
               <Player
+                key={`${storyboard.id}-${storyboard.productionMode ?? productionMode}-${timeline.fps}`}
                 component={VideoRouter}
                 inputProps={{ storyboard }}
                 durationInFrames={timeline.totalFrames}
-                fps={FPS}
+                fps={timeline.fps}
                 compositionWidth={previewRatio === '9:16' ? 1080 : 1920}
                 compositionHeight={previewRatio === '9:16' ? 1920 : 1080}
                 style={{ width: '100%', height: '100%' }}
@@ -529,9 +635,9 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           ) : (
             <div className="text-center text-zinc-500 space-y-2 px-6">
               <Clapperboard size={34} className="mx-auto text-zinc-700" />
-              <div className="text-sm text-zinc-400">生成分镜脚本后，可在此预览院线宽银幕排版</div>
+              <div className="text-sm text-zinc-400">生成分镜脚本后，可在此实时切换双模式并预览</div>
               <div className="text-xs text-zinc-600">
-                点击「一键出片」将自动合成 8 镜头真动态实拍 + 3~4 处电影级转折视效与预告片重音
+                支持「实拍×HTML奇观混剪」与「100%纯HTML超清大片」一键切换，纯净无多余转场音效
               </div>
             </div>
           )}

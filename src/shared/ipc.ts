@@ -5,6 +5,7 @@ import type {
   PipelineProgressEvent,
   PlatformAccountStatus,
   PlatformId,
+  ProductionMode,
   PublishEvent,
   PublishRecord,
   ScheduleConfig,
@@ -40,6 +41,7 @@ export interface AutoReelAPI {
     source?: string;
     templateId: PillarId;
     visualStyle?: VisualStyle;
+    productionMode?: ProductionMode;
     voiceId?: string;
   }) => Promise<VideoProject>;
   renderProject: (projectId: string, storyboard?: VideoStoryboard) => Promise<VideoProject>;
