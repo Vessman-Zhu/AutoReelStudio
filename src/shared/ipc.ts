@@ -43,6 +43,7 @@ export interface AutoReelAPI {
     voiceId?: string;
   }) => Promise<VideoProject>;
   renderProject: (projectId: string, storyboard?: VideoStoryboard) => Promise<VideoProject>;
+  cancelProduction: (projectId?: string) => Promise<{ cancelled: number }>;
   deleteProject: (projectId: string) => Promise<void>;
 
   getAccounts: () => Promise<PlatformAccountStatus[]>;

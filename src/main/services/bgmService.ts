@@ -63,7 +63,7 @@ async function downloadAudioIfMissing(url: string, localPath: string): Promise<s
  */
 function writeStereoWav(filePath: string, left: Float32Array, right: Float32Array, sampleRate = 44100): string {
   const numSamples = left.length;
-  const dataSize = numSamples * 4; // 2 channels * 2 bytes
+  const dataSize = numSamples * 4;
   const buf = Buffer.alloc(44 + dataSize);
 
   buf.write('RIFF', 0);
@@ -71,8 +71,8 @@ function writeStereoWav(filePath: string, left: Float32Array, right: Float32Arra
   buf.write('WAVE', 8);
   buf.write('fmt ', 12);
   buf.writeUInt32LE(16, 16);
-  buf.writeUInt16LE(1, 20); // PCM
-  buf.writeUInt16LE(2, 22); // stereo
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(2, 22);
   buf.writeUInt32LE(sampleRate, 24);
   buf.writeUInt32LE(sampleRate * 4, 28);
   buf.writeUInt16LE(4, 32);
@@ -99,142 +99,146 @@ function makeRng(seed: number): () => number {
 }
 
 /**
- * 1.2s 好莱坞预告片蓄力爬升音（Tension Riser）
- * 在重大视觉转折前 28 帧触发，用扫频空气感 + 上升和声脉冲把期待感拉到极致！
+ * 1.45s 丝滑绒面气流过渡音（Silky Velvet Swell）
+ * 跨越切点前后柔和推起再自然消散，无任何刺耳高频或突然断尾！
  */
-function ensureRiserWav(filePath: string): string {
-  if (fs.existsSync(filePath) && fs.statSync(filePath).size > 120_000) return filePath;
+function ensureSilkyRiserWav(filePath: string): string {
+  if (fs.existsSync(filePath) && fs.statSync(filePath).size > 140_000) return filePath;
   const sr = 44100;
-  const dur = 1.2;
+  const dur = 1.45;
   const n = Math.floor(sr * dur);
   const L = new Float32Array(n);
   const R = new Float32Array(n);
-  const rand = makeRng(202601);
+  const rand = makeRng(202611);
 
-  let lpL = 0;
-  let lpR = 0;
-  let phase1 = 0;
-  let phase2 = 0;
+  let lp1L = 0;
+  let lp2L = 0;
+  let lp1R = 0;
+  let lp2R = 0;
+  let padPhase1 = 0;
+  let padPhase2 = 0;
 
   for (let i = 0; i < n; i++) {
-    const p = i / n; // 0 -> 1
-    const env = Math.pow(p, 2.3) * (p > 0.94 ? (1 - p) / 0.06 : 1);
-    const freq = 90 + Math.pow(p, 2.2) * 1450;
-    phase1 += (2 * Math.PI * freq) / sr;
-    phase2 += (2 * Math.PI * (freq * 1.503)) / sr;
+    const p = i / n;
+    // 峰值在 72% 处（精准对齐画面切点），前段缓升、后段丝滑淡出
+    const env =
+      p < 0.72
+        ? Math.pow(Math.sin((p / 0.72) * (Math.PI / 2)), 1.7)
+        : Math.pow(Math.cos(((p - 0.72) / 0.28) * (Math.PI / 2)), 1.5);
 
-    const cutoff = 0.02 + Math.pow(p, 1.8) * 0.42;
-    const nL = rand();
-    const nR = rand();
-    lpL += cutoff * (nL - lpL);
-    lpR += cutoff * (nR - lpR);
+    const freq = 130 + 180 * Math.sin(p * Math.PI * 0.85);
+    padPhase1 += (2 * Math.PI * freq) / sr;
+    padPhase2 += (2 * Math.PI * (freq * 1.498)) / sr;
 
-    // 结尾前加速心跳脉冲
-    const pulse = 0.72 + 0.28 * Math.sin(2 * Math.PI * (3 + p * 18) * (i / sr));
-    const harmonic = (Math.sin(phase1) * 0.42 + Math.sin(phase2) * 0.22) * pulse;
-    const airL = (nL - lpL) * 0.48;
-    const airR = (nR - lpR) * 0.48;
+    // 二阶低通滤波柔化空气感（去除刺耳嘶嘶声）
+    const alpha = 0.012 + 0.065 * Math.sin(p * Math.PI);
+    lp1L += alpha * (rand() - lp1L);
+    lp2L += alpha * (lp1L - lp2L);
+    lp1R += alpha * (rand() - lp1R);
+    lp2R += alpha * (lp1R - lp2R);
 
-    L[i] = Math.tanh((harmonic + airL) * env * 1.45) * 0.78;
-    R[i] = Math.tanh((harmonic + airR) * env * 1.45) * 0.78;
+    const warmPad = Math.sin(padPhase1) * 0.28 + Math.sin(padPhase2) * 0.16;
+    L[i] = Math.tanh((warmPad + lp2L * 1.35) * env) * 0.62;
+    R[i] = Math.tanh((warmPad + lp2R * 1.35) * env) * 0.62;
   }
   return writeStereoWav(filePath, L, R, sr);
 }
 
 /**
- * 1.5s 影院级超低频重炮砸落（Trailer Sub-Bass Drop Impact）
- * 在 0.25s BGM 真空静默结束的精准瞬间砸落，制造震撼胸腔的电影反转冲击！
+ * 1.6s 温润影院低频托底（Silky Cinema Sub Cushion）
+ * 28ms 柔缓起音 + 72Hz→34Hz 丝绒下潜，圆润厚重、零爆音零刺耳金属声！
  */
-function ensureSubDropWav(filePath: string): string {
+function ensureSilkySubDropWav(filePath: string): string {
+  if (fs.existsSync(filePath) && fs.statSync(filePath).size > 160_000) return filePath;
+  const sr = 44100;
+  const dur = 1.6;
+  const n = Math.floor(sr * dur);
+  const L = new Float32Array(n);
+  const R = new Float32Array(n);
+  const rand = makeRng(202612);
+
+  let phase = 0;
+  let warmHarm = 0;
+  let lpL = 0;
+  let lpR = 0;
+
+  for (let i = 0; i < n; i++) {
+    const t = i / sr;
+    // 28ms 丝滑半正弦起音，杜绝瞬态“啪”声
+    const attack = t < 0.028 ? Math.sin((t / 0.028) * (Math.PI / 2)) : 1;
+    const tailFade = t > dur - 0.18 ? Math.max(0, (dur - t) / 0.18) : 1;
+    const f = 34 + 38 * Math.exp(-t * 3.8);
+    phase += (2 * Math.PI * f) / sr;
+    warmHarm += (2 * Math.PI * (f * 2.0)) / sr;
+
+    const env = Math.exp(-t * 2.0) * attack * tailFade;
+    const sub = (Math.sin(phase) * 0.78 + Math.sin(warmHarm) * 0.16 * Math.exp(-t * 4.5)) * env;
+
+    lpL += 0.035 * (rand() - lpL);
+    lpR += 0.035 * (rand() - lpR);
+    const airEnv = Math.exp(-t * 3.2) * attack * tailFade;
+
+    L[i] = Math.tanh((sub + lpL * 0.45 * airEnv) * 1.1) * 0.76;
+    R[i] = Math.tanh((sub + lpR * 0.45 * airEnv) * 1.1) * 0.76;
+  }
+  return writeStereoWav(filePath, L, R, sr);
+}
+
+/**
+ * 0.9s 科技流光磁力扫屏音（Silky Cyber Shimmer Whoosh）
+ * 取代刺耳方波电流，采用纯净滤波气流 + 晶莹泛音滑移，既具科技感又丝般顺滑！
+ */
+function ensureSilkyShimmerWav(filePath: string): string {
+  if (fs.existsSync(filePath) && fs.statSync(filePath).size > 90_000) return filePath;
+  const sr = 44100;
+  const dur = 0.9;
+  const n = Math.floor(sr * dur);
+  const L = new Float32Array(n);
+  const R = new Float32Array(n);
+  const rand = makeRng(202613);
+
+  let lp1L = 0;
+  let lp2L = 0;
+  let lp1R = 0;
+  let lp2R = 0;
+  let ph1 = 0;
+  let ph2 = 0;
+
+  for (let i = 0; i < n; i++) {
+    const p = i / n;
+    const t = i / sr;
+    const env = Math.sin(p * Math.PI) * Math.exp(-t * 1.35);
+    const sweepFreq = 320 + 520 * Math.sin(p * Math.PI);
+    ph1 += (2 * Math.PI * sweepFreq) / sr;
+    ph2 += (2 * Math.PI * (sweepFreq * 1.5)) / sr;
+
+    const alpha = 0.02 + 0.08 * Math.sin(p * Math.PI);
+    lp1L += alpha * (rand() - lp1L);
+    lp2L += alpha * (lp1L - lp2L);
+    lp1R += alpha * (rand() - lp1R);
+    lp2R += alpha * (lp1R - lp2R);
+
+    const tone = (Math.sin(ph1) * 0.25 + Math.sin(ph2) * 0.14) * env;
+    const sub = Math.sin(2 * Math.PI * (62 + 24 * (1 - p)) * t) * Math.sin(p * Math.PI) * 0.32;
+
+    L[i] = Math.tanh((tone + sub + lp2L * 1.2 * env) * 1.05) * 0.68;
+    R[i] = Math.tanh((tone * 0.92 + sub + lp2R * 1.2 * env) * 1.05) * 0.68;
+  }
+  return writeStereoWav(filePath, L, R, sr);
+}
+
+/**
+ * 1.5s 绒槌交响定音鼓（Silky Felt Timpani Swell）
+ * 18ms 绒槌软起音 + 温暖大厅共鸣，宏大史诗且绝不突兀吓人！
+ */
+function ensureSilkyTimpaniWav(filePath: string): string {
   if (fs.existsSync(filePath) && fs.statSync(filePath).size > 150_000) return filePath;
   const sr = 44100;
   const dur = 1.5;
   const n = Math.floor(sr * dur);
   const L = new Float32Array(n);
   const R = new Float32Array(n);
-  const rand = makeRng(202602);
-
-  let phase = 0;
-  let subPhase = 0;
-  let noiseLpL = 0;
-  let noiseLpR = 0;
-
-  for (let i = 0; i < n; i++) {
-    const t = i / sr;
-    const attack = t < 0.004 ? t / 0.004 : 1;
-    // 主低音 115Hz -> 27Hz 指数下潜
-    const f = 27 + 88 * Math.exp(-t * 6.5);
-    phase += (2 * Math.PI * f) / sr;
-    subPhase += (2 * Math.PI * (f * 0.5)) / sr;
-
-    const bodyEnv = Math.exp(-t * 2.15) * attack;
-    const subBody = (Math.sin(phase) * 0.78 + Math.sin(subPhase) * 0.32) * bodyEnv;
-
-    // 前 50ms 金属瞬态撞击 + 0.6s 影院回声尾音
-    const hitEnv = Math.exp(-t * 36) * attack;
-    const metallic =
-      (Math.sin(2 * Math.PI * 420 * t) * 0.4 + Math.sin(2 * Math.PI * 1180 * t) * 0.25) * hitEnv;
-
-    const tailEnv = Math.exp(-t * 4.2) * attack;
-    noiseLpL += 0.14 * (rand() - noiseLpL);
-    noiseLpR += 0.14 * (rand() - noiseLpR);
-
-    L[i] = Math.tanh((subBody + metallic + noiseLpL * 0.55 * tailEnv) * 1.55) * 0.92;
-    R[i] = Math.tanh((subBody + metallic + noiseLpR * 0.55 * tailEnv) * 1.55) * 0.92;
-  }
-  return writeStereoWav(filePath, L, R, sr);
-}
-
-/**
- * 0.7s 数字现实撕裂与故障电流音（Glitch Reality Tear）
- * 适配欧美日韩「故障撕裂」与中国科技「全息激光扫描」！
- */
-function ensureGlitchTearWav(filePath: string): string {
-  if (fs.existsSync(filePath) && fs.statSync(filePath).size > 80_000) return filePath;
-  const sr = 44100;
-  const dur = 0.72;
-  const n = Math.floor(sr * dur);
-  const L = new Float32Array(n);
-  const R = new Float32Array(n);
-  const rand = makeRng(202603);
-
-  let holdL = 0;
-  let holdR = 0;
-  let fmPhase = 0;
-
-  for (let i = 0; i < n; i++) {
-    const t = i / sr;
-    const env = (t < 0.005 ? t / 0.005 : 1) * Math.exp(-t * 4.4);
-    // 阶梯降采样（Bit-crush / Sample-and-hold）营造真实数字撕裂感
-    const holdStep = Math.max(4, Math.floor(14 + Math.sin(t * 75) * 10));
-    if (i % holdStep === 0) {
-      holdL = rand();
-      holdR = rand();
-    }
-    const carrier = 260 + 1800 * Math.exp(-t * 9) + Math.sin(t * 190) * 320;
-    fmPhase += (2 * Math.PI * carrier) / sr;
-    const zzz = Math.sign(Math.sin(fmPhase)) * 0.35;
-    // 撕裂瞬间加一层低频冲击
-    const thump = Math.sin(2 * Math.PI * (75 * Math.exp(-t * 14) + 35) * t) * Math.exp(-t * 11) * 0.55;
-
-    L[i] = Math.tanh((holdL * 0.45 + zzz + thump) * env * 1.35) * 0.82;
-    R[i] = Math.tanh((holdR * 0.45 - zzz * 0.85 + thump) * env * 1.35) * 0.82;
-  }
-  return writeStereoWav(filePath, L, R, sr);
-}
-
-/**
- * 1.4s 史诗东方战鼓重击（Ancient Epic War Drum）
- * 适配华夏历史「水墨晕染 / 鎏金时空光门」与「双屏对立撞击」！
- */
-function ensureEpicDrumWav(filePath: string): string {
-  if (fs.existsSync(filePath) && fs.statSync(filePath).size > 140_000) return filePath;
-  const sr = 44100;
-  const dur = 1.4;
-  const n = Math.floor(sr * dur);
-  const L = new Float32Array(n);
-  const R = new Float32Array(n);
-  const rand = makeRng(202604);
+  const rand = makeRng(202614);
 
   let phase = 0;
   let overtone = 0;
@@ -243,23 +247,22 @@ function ensureEpicDrumWav(filePath: string): string {
 
   for (let i = 0; i < n; i++) {
     const t = i / sr;
-    const attack = t < 0.003 ? t / 0.003 : 1;
-    // 鼓面张力微下弯 132Hz -> 58Hz
-    const freq = 58 + 74 * Math.exp(-t * 18);
+    const attack = t < 0.018 ? Math.sin((t / 0.018) * (Math.PI / 2)) : 1;
+    const tailFade = t > dur - 0.18 ? Math.max(0, (dur - t) / 0.18) : 1;
+    const freq = 65 + 24 * Math.exp(-t * 10);
     phase += (2 * Math.PI * freq) / sr;
-    overtone += (2 * Math.PI * (freq * 1.59)) / sr; // 鼓皮非谐振泛音
+    overtone += (2 * Math.PI * (freq * 1.5)) / sr;
 
-    const env = Math.exp(-t * 2.6) * attack;
-    const skin = (Math.sin(phase) * 0.8 + Math.sin(overtone) * 0.28 * Math.exp(-t * 5.5)) * env;
+    const env = Math.exp(-t * 2.2) * attack * tailFade;
+    const skin = (Math.sin(phase) * 0.72 + Math.sin(overtone) * 0.22 * Math.exp(-t * 4.5)) * env;
 
-    // 鼓槌木质击打感 + 大厅共鸣
-    const malletEnv = Math.exp(-t * 48) * attack;
-    lpL += 0.22 * (rand() - lpL);
-    lpR += 0.22 * (rand() - lpR);
-    const hall = Math.sin(2 * Math.PI * 116 * t + 0.4) * Math.exp(-t * 2.1) * 0.18;
+    lpL += 0.05 * (rand() - lpL);
+    lpR += 0.05 * (rand() - lpR);
+    const feltEnv = Math.exp(-t * 14) * attack;
+    const hall = Math.sin(2 * Math.PI * 130 * t + 0.35) * Math.exp(-t * 2.4) * 0.12 * attack * tailFade;
 
-    L[i] = Math.tanh((skin + lpL * malletEnv * 0.85 + hall) * 1.45) * 0.88;
-    R[i] = Math.tanh((skin + lpR * malletEnv * 0.85 - hall * 0.7) * 1.45) * 0.88;
+    L[i] = Math.tanh((skin + lpL * feltEnv * 0.5 + hall) * 1.1) * 0.74;
+    R[i] = Math.tanh((skin + lpR * feltEnv * 0.5 - hall * 0.7) * 1.1) * 0.74;
   }
   return writeStereoWav(filePath, L, R, sr);
 }
@@ -347,11 +350,11 @@ export async function ensureCinemaAudioPack(
     bgmPath = fs.existsSync(fallback) ? fallback : synthesizeFallbackSubDrone(mood, fallback, 65);
   }
 
-  // 本地 44.1kHz 立体声影视转折音效包（零外链依赖，毫秒级精准对齐）
-  const sfxRiserPath = ensureRiserWav(path.join(outDir, 'sfx_riser_1200ms.wav'));
-  const sfxImpactPath = ensureSubDropWav(path.join(outDir, 'sfx_sub_drop_1500ms.wav'));
-  const sfxGlitchPath = ensureGlitchTearWav(path.join(outDir, 'sfx_glitch_rip_700ms.wav'));
-  const sfxDrumPath = ensureEpicDrumWav(path.join(outDir, 'sfx_epic_drum_1400ms.wav'));
+  // v2 丝滑院线级转场音效包（柔化起音/消散尾音，彻底告别生硬断音与刺耳电流声）
+  const sfxRiserPath = ensureSilkyRiserWav(path.join(outDir, 'sfx_riser_silky_v2.wav'));
+  const sfxImpactPath = ensureSilkySubDropWav(path.join(outDir, 'sfx_sub_drop_silky_v2.wav'));
+  const sfxGlitchPath = ensureSilkyShimmerWav(path.join(outDir, 'sfx_glitch_silky_v2.wav'));
+  const sfxDrumPath = ensureSilkyTimpaniWav(path.join(outDir, 'sfx_drum_silky_v2.wav'));
 
   const [sfxBoomPath, sfxWhooshPath] = await Promise.all([
     downloadAudioIfMissing(SFX_URLS.boom, path.join(outDir, 'sfx_cinema_boom.mp3')),

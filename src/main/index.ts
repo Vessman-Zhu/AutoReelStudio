@@ -15,6 +15,7 @@ import { checkOllamaHealth } from './services/llmService';
 import { testEdgeTtsConnectivity } from './services/ttsService';
 import { checkFluxHealth } from './services/imageService';
 import {
+  cancelProjectProduction,
   createDraftProject,
   onPipelineProgress,
   runProjectRenderPipeline,
@@ -210,6 +211,12 @@ function registerIpcHandlers(): void {
   ipcMain.handle('projects:render', (_e, projectId: string, storyboard?: VideoStoryboard) =>
     runProjectRenderPipeline(projectId, storyboard)
   );
+  ipcMain.handle('projects:cancel', (_e, projectId?: string) => {
+    if (!projectId) {
+      return schedulerService.cancelBatchGeneration();
+    }
+    return cancelProjectProduction(projectId);
+  });
   ipcMain.handle('projects:delete', (_e, projectId: string) => {
     store.deleteProject(projectId);
   });

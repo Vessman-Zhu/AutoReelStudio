@@ -3,7 +3,7 @@ import http from 'http';
 import path from 'path';
 import type { AddressInfo } from 'net';
 import { bundle } from '@remotion/bundler';
-import { renderMedia, renderStill, selectComposition } from '@remotion/renderer';
+import { makeCancelSignal, renderMedia, renderStill, selectComposition } from '@remotion/renderer';
 import type { RenderedOutputs, VideoStoryboard } from '../../shared/types';
 import { computeTimeline } from '../../remotion/utils/timing';
 import { store } from '../store/db';
@@ -113,12 +113,27 @@ async function getRemotionBundle(): Promise<string> {
   return cachedServeUrl;
 }
 
+export class ProductionCancelledError extends Error {
+  constructor(message = '已手动停止制作') {
+    super(message);
+    this.name = 'ProductionCancelledError';
+  }
+}
+
 export async function renderStoryboardAssets(params: {
   storyboard: VideoStoryboard;
   outputDir: string;
   renderBothRatios?: boolean;
+  abortSignal?: AbortSignal;
   onProgress?: (pct: number, stage: string) => void;
 }): Promise<RenderedOutputs> {
+  const checkCancelled = () => {
+    if (params.abortSignal?.aborted) {
+      throw new ProductionCancelledError();
+    }
+  };
+  checkCancelled();
+
   fs.mkdirSync(params.outputDir, { recursive: true });
   const settings = store.getSettings();
   const renderBoth = params.renderBothRatios ?? settings.renderBothRatios;
@@ -126,6 +141,10 @@ export async function renderStoryboardAssets(params: {
     settings.browserExecutablePath && fs.existsSync(settings.browserExecutablePath)
       ? settings.browserExecutablePath
       : undefined;
+
+  const { cancelSignal, cancel } = makeCancelSignal();
+  const onAbort = () => cancel();
+  params.abortSignal?.addEventListener('abort', onAbort, { once: true });
 
   const assetServer = await startAssetServer();
 
@@ -190,6 +209,7 @@ export async function renderStoryboardAssets(params: {
     outputs.verticalCoverPath = verticalCoverPath;
 
     // 2. 9:16 抖音影院版动态 MP4
+    checkCancelled();
     reportProgress(15, '正在渲染 9:16 抖音动态影院视频 (24fps)...');
     const verticalComp = await selectComposition({
       serveUrl,
@@ -211,6 +231,7 @@ export async function renderStoryboardAssets(params: {
       concurrency: Math.max(1, settings.renderConcurrency),
       browserExecutable,
       chromiumOptions,
+      cancelSignal,
       onProgress: ({ progress }) => {
         const base = 15;
         const span = renderBoth ? 42 : 83;
@@ -221,6 +242,7 @@ export async function renderStoryboardAssets(params: {
 
     // 3. 16:9 B站 2.39:1 宽银幕电影封面 + 动态 MP4
     if (renderBoth) {
+      checkCancelled();
       reportProgress(60, '正在生成 16:9 B站宽银幕电影封面...');
       const coverHorizontalComp = await selectComposition({
         serveUrl,
@@ -240,6 +262,7 @@ export async function renderStoryboardAssets(params: {
       });
       outputs.horizontalCoverPath = horizontalCoverPath;
 
+      checkCancelled();
       reportProgress(64, '正在渲染 16:9 B站 2.39:1 院线宽银幕动态视频...');
       const horizontalComp = await selectComposition({
         serveUrl,
@@ -261,6 +284,7 @@ export async function renderStoryboardAssets(params: {
         concurrency: Math.max(1, settings.renderConcurrency),
         browserExecutable,
         chromiumOptions,
+        cancelSignal,
         onProgress: ({ progress }) => {
           reportProgress(Math.round(64 + progress * 34), '正在渲染 16:9 B站院线宽银幕视频...');
         },
@@ -270,7 +294,13 @@ export async function renderStoryboardAssets(params: {
 
     reportProgress(100, '真动态院线级双端视频与封面渲染完成！');
     return outputs;
+  } catch (err) {
+    if (params.abortSignal?.aborted) {
+      throw new ProductionCancelledError();
+    }
+    throw err;
   } finally {
+    params.abortSignal?.removeEventListener('abort', onAbort);
     await assetServer.close();
   }
 }

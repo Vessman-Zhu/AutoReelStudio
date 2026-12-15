@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Download, RefreshCw, RotateCw } from 'lucide-react';
+import { Download, RefreshCw, RotateCw, Square } from 'lucide-react';
 import type {
   AppSettings,
   PlatformAccountStatus,
@@ -109,6 +109,13 @@ export default function App() {
     notify(res.message);
   };
 
+  const handleCancelProduction = async (projectId?: string) => {
+    await window.autoReel.cancelProduction(projectId);
+    setRunningBatch(false);
+    await window.autoReel.getProjects().then(setProjects);
+    notify('已发送停止制作指令，正在中止当前渲染与队列...');
+  };
+
   const activeTasksCount = projects.filter(
     (p) =>
       p.status === 'GENERATING_AUDIO' ||
@@ -167,6 +174,26 @@ export default function App() {
           </div>
         )}
 
+        {/* 正在制作时的全局紧急「停止制作」状态条 */}
+        {(runningBatch || activeTasksCount > 0) && (
+          <div className="px-6 py-2 bg-rose-500/15 border-b border-rose-500/35 flex items-center justify-between gap-4 shrink-0">
+            <div className="flex items-center gap-2.5 text-xs text-rose-100">
+              <RefreshCw size={14} className="animate-spin text-rose-400" />
+              <span className="font-medium">
+                {runningBatch
+                  ? `三赛道批量生产进行中（活跃任务 ${Math.max(1, activeTasksCount)} 个）`
+                  : `当前有 ${activeTasksCount} 个视频正在制作渲染中`}
+              </span>
+            </div>
+            <button
+              onClick={() => void handleCancelProduction()}
+              className="px-3.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1.5 shadow"
+            >
+              <Square size={11} fill="currentColor" /> 停止制作
+            </button>
+          </div>
+        )}
+
         <main className="flex-1 overflow-y-auto p-6 relative">
           {tab === 'dashboard' && (
             <DashboardPage
@@ -176,6 +203,7 @@ export default function App() {
               settings={settings}
               onNavigate={setTab}
               onRunBatchNow={handleRunBatchNow}
+              onCancelProduction={() => void handleCancelProduction()}
               runningBatch={runningBatch}
             />
           )}

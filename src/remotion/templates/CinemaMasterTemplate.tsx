@@ -284,47 +284,83 @@ export const CinemaMasterTemplate: React.FC<{ storyboard: VideoStoryboard }> = (
     ? '"STSong", "SimSun", "Noto Serif SC", serif'
     : '"Microsoft YaHei UI", "PingFang SC", sans-serif';
 
-  // 预告片级电影配乐侧链闪避 + 0.25s 真空静默重音窗口（Beat-Drop Silence）！
+  // 丝滑电影配乐侧链闪避 + 柔顺呼吸曲线（彻底取消生硬断音 0.00 台阶，改用平滑呼吸过渡！）
   const bgmVolume = (f: number) => {
+    // 1. 开场 0~24 帧平滑渐强后柔降托底人声
+    let base = 0.14;
+    if (f < 22) {
+      base = interpolate(f, [0, 6, 22], [0.06, 0.26, 0.14], {
+        extrapolateLeft: 'clamp',
+        extrapolateRight: 'clamp',
+      });
+    } else if (f > timeline.totalFrames - timeline.outroFrames) {
+      base = interpolate(
+        f,
+        [timeline.totalFrames - timeline.outroFrames, timeline.totalFrames - 8, timeline.totalFrames],
+        [0.14, 0.22, 0.01],
+        { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' }
+      );
+    }
+
+    // 2. 在大转折点用柔和的 S 曲线做“微呼吸起伏”（0.14 → 0.08 → 0.20 → 0.14），声音顺滑不断层
     for (const cue of timeline.twistCues) {
-      if (
-        cue.beatDropSilence &&
-        cue.silenceStartFrame !== undefined &&
-        cue.silenceEndFrame !== undefined
-      ) {
-        // 转折前 6 帧（0.25s）骤降至 0 制造窒息真空感
-        if (f >= cue.silenceStartFrame && f < cue.silenceEndFrame) {
-          return 0.0;
-        }
-        // 转折炸裂瞬间 0~14 帧抬升能量，再平滑回归人声托底音量
-        if (f >= cue.impactFrame && f < cue.impactFrame + 16) {
-          return interpolate(f, [cue.impactFrame, cue.impactFrame + 16], [0.34, 0.14], {
+      const dist = f - cue.impactFrame;
+      if (cue.beatDropSilence && dist >= -14 && dist <= 22) {
+        if (dist < -2) {
+          // 转折前 12 帧柔和压低呼吸（绝不硬切到 0）
+          return interpolate(dist, [-14, -2], [base, 0.075], {
             extrapolateLeft: 'clamp',
             extrapolateRight: 'clamp',
           });
         }
+        if (dist < 4) {
+          // 跨切点 6 帧丝滑推起情绪
+          return interpolate(dist, [-2, 4], [0.075, 0.2], {
+            extrapolateLeft: 'clamp',
+            extrapolateRight: 'clamp',
+          });
+        }
+        // 转折后 18 帧缓降回人声托底
+        return interpolate(dist, [4, 22], [0.2, base], {
+          extrapolateLeft: 'clamp',
+          extrapolateRight: 'clamp',
+        });
+      }
+      if (!cue.beatDropSilence && dist >= -8 && dist <= 16) {
+        // 普通转折做极细微的 0.14 → 0.18 → 0.14 丝滑浪涌
+        return dist < 2
+          ? interpolate(dist, [-8, 2], [base, 0.18], {
+              extrapolateLeft: 'clamp',
+              extrapolateRight: 'clamp',
+            })
+          : interpolate(dist, [2, 16], [0.18, base], {
+              extrapolateLeft: 'clamp',
+              extrapolateRight: 'clamp',
+            });
       }
     }
-    if (f < 16) return 0.36;
-    if (f > timeline.totalFrames - timeline.outroFrames) {
-      return interpolate(
-        f,
-        [timeline.totalFrames - timeline.outroFrames, timeline.totalFrames],
-        [0.32, 0.02],
-        { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' }
-      );
-    }
-    return 0.13;
+    return base;
   };
 
-  const resolveTwistSfx = (effect: TwistEffectType): { url?: string; vol: number; dur: number } => {
+  // 克制、温润的转折单轨音效（每次转折只配 1 个与画面气质匹配的丝滑音效，绝不暴力叠加！）
+  const resolveTwistSfx = (effect: TwistEffectType): { url?: string; peak: number; dur: number } => {
     if (effect === 'glitch-rip' || effect === 'hologram-scan') {
-      return { url: storyboard.sfxGlitchUrl ?? storyboard.sfxWhooshUrl, vol: 0.42, dur: 22 };
+      return { url: storyboard.sfxGlitchUrl ?? storyboard.sfxWhooshUrl, peak: 0.18, dur: 24 };
     }
     if (effect === 'ink-bleed' || effect === 'golden-portal' || effect === 'split-slam') {
-      return { url: storyboard.sfxDrumUrl ?? storyboard.sfxBoomUrl, vol: 0.48, dur: 36 };
+      return { url: storyboard.sfxDrumUrl ?? storyboard.sfxImpactUrl, peak: 0.21, dur: 34 };
     }
-    return { url: storyboard.sfxImpactUrl ?? storyboard.sfxBoomUrl, vol: 0.5, dur: 38 };
+    return { url: storyboard.sfxImpactUrl ?? storyboard.sfxBoomUrl, peak: 0.2, dur: 36 };
+  };
+
+  // 丝滑音效淡入淡出包络（3 帧柔起 + 8 帧缓消，杜绝切点爆音与突兀感）
+  const silkySfxEnv = (peak: number, dur: number) => (lf: number) => {
+    const fadeIn = interpolate(lf, [0, 3], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
+    const fadeOut = interpolate(lf, [Math.max(4, dur - 9), dur], [1, 0], {
+      extrapolateLeft: 'clamp',
+      extrapolateRight: 'clamp',
+    });
+    return peak * fadeIn * fadeOut;
   };
 
   return (
@@ -332,29 +368,28 @@ export const CinemaMasterTemplate: React.FC<{ storyboard: VideoStoryboard }> = (
       {storyboard.bgmUrl && <Audio src={storyboard.bgmUrl} volume={bgmVolume} loop />}
 
       {storyboard.sfxBoomUrl && (
-        <Sequence from={0} durationInFrames={38}>
-          <Audio src={storyboard.sfxBoomUrl} volume={0.42} />
+        <Sequence from={0} durationInFrames={36}>
+          <Audio src={storyboard.sfxBoomUrl} volume={silkySfxEnv(0.22, 36)} />
         </Sequence>
       )}
 
-      {/* 预告片级转折音效轨：转折前 28 帧 Riser 蓄力 + 转折第 0 帧精准音效砸落 */}
+      {/* 丝滑转折音效轨：绒面气流跨切点柔和承接 + 克制温润的定点音效（绝不叠加爆音） */}
       {timeline.twistCues.map((cue) => {
         const sfx = resolveTwistSfx(cue.twistEffect);
+        const swellStart = Math.max(4, cue.impactFrame - 24);
         return (
           <React.Fragment key={`twist-audio-${cue.sceneIndex}`}>
             {storyboard.sfxRiserUrl && (
-              <Sequence from={cue.riserStartFrame} durationInFrames={29}>
-                <Audio src={storyboard.sfxRiserUrl} volume={cue.beatDropSilence ? 0.34 : 0.24} />
+              <Sequence from={swellStart} durationInFrames={34}>
+                <Audio
+                  src={storyboard.sfxRiserUrl}
+                  volume={silkySfxEnv(cue.beatDropSilence ? 0.16 : 0.12, 34)}
+                />
               </Sequence>
             )}
             {sfx.url && (
-              <Sequence from={cue.impactFrame} durationInFrames={sfx.dur}>
-                <Audio src={sfx.url} volume={sfx.vol} />
-              </Sequence>
-            )}
-            {cue.beatDropSilence && storyboard.sfxImpactUrl && sfx.url !== storyboard.sfxImpactUrl && (
-              <Sequence from={cue.impactFrame} durationInFrames={36}>
-                <Audio src={storyboard.sfxImpactUrl} volume={0.36} />
+              <Sequence from={Math.max(0, cue.impactFrame - 2)} durationInFrames={sfx.dur}>
+                <Audio src={sfx.url} volume={silkySfxEnv(sfx.peak, sfx.dur)} />
               </Sequence>
             )}
           </React.Fragment>
@@ -383,13 +418,28 @@ export const CinemaMasterTemplate: React.FC<{ storyboard: VideoStoryboard }> = (
         const prevVideoUrl = index > 0 ? timeline.scenes[index - 1]?.scene.videoUrl : undefined;
         return (
           <Sequence key={scene.id} from={startFrame} durationInFrames={durationFrames}>
-            {scene.audioUrl && <Audio src={scene.audioUrl} volume={1} />}
+            {scene.audioUrl && (
+              <Audio
+                src={scene.audioUrl}
+                volume={(lf) => {
+                  const fi = interpolate(lf, [0, 2], [0, 1], {
+                    extrapolateLeft: 'clamp',
+                    extrapolateRight: 'clamp',
+                  });
+                  const fo = interpolate(lf, [Math.max(3, durationFrames - 4), durationFrames], [1, 0], {
+                    extrapolateLeft: 'clamp',
+                    extrapolateRight: 'clamp',
+                  });
+                  return fi * fo;
+                }}
+              />
+            )}
             {storyboard.sfxWhooshUrl &&
               index > 0 &&
               Boolean(scene.chapterTitle) &&
               !isMajorTwist(scene.twistEffect) && (
                 <Sequence from={0} durationInFrames={22}>
-                  <Audio src={storyboard.sfxWhooshUrl} volume={0.2} />
+                  <Audio src={storyboard.sfxWhooshUrl} volume={silkySfxEnv(0.11, 22)} />
                 </Sequence>
               )}
             <MovingCinemaShot

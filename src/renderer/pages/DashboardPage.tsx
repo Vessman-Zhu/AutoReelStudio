@@ -7,6 +7,7 @@ import {
   FolderOpen,
   Play,
   Sparkles,
+  Square,
   TrendingUp,
 } from 'lucide-react';
 import {
@@ -25,6 +26,7 @@ interface DashboardProps {
   settings: AppSettings | null;
   onNavigate: (tab: NavTab) => void;
   onRunBatchNow: () => void;
+  onCancelProduction?: () => void;
   runningBatch: boolean;
 }
 
@@ -41,6 +43,7 @@ export const DashboardPage: React.FC<DashboardProps> = ({
   settings,
   onNavigate,
   onRunBatchNow,
+  onCancelProduction,
   runningBatch,
 }) => {
   const today = new Date().toISOString().slice(0, 10);
@@ -68,6 +71,15 @@ export const DashboardPage: React.FC<DashboardProps> = ({
             >
               <FolderOpen size={16} />
               打开 F 盘成片库
+            </button>
+          )}
+          {runningBatch && onCancelProduction && (
+            <button
+              onClick={onCancelProduction}
+              className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-sm font-semibold flex items-center gap-2 shadow-lg shadow-rose-600/25 transition"
+            >
+              <Square size={13} fill="currentColor" />
+              停止制作
             </button>
           )}
           <button

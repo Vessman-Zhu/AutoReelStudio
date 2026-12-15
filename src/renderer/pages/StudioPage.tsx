@@ -9,6 +9,7 @@ import {
   RefreshCw,
   Smartphone,
   Sparkles,
+  Square,
   Wand2,
 } from 'lucide-react';
 import {
@@ -140,15 +141,25 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     if (!draftProject || !storyboard) return;
     setRendering(true);
     try {
-      onNotify('已启动院线级全自动生产（8镜头真动态实拍 + 神经网络播音 + 电影原声 + 双比例成片）...');
-      await window.autoReel.renderProject(draftProject.id, storyboard);
+      onNotify('已启动院线级全自动生产（8镜头真动态实拍 + 丝滑电影混音 + 电影级多转折成片）...');
+      const res = await window.autoReel.renderProject(draftProject.id, storyboard);
       await onProjectUpdated();
-      onNotify('院线级双比例成片与电影海报封面已全部渲染完成！');
+      if (res.status === 'READY') {
+        onNotify('院线级双比例成片与电影海报封面已全部渲染完成！');
+      } else {
+        onNotify(res.statusMessage || '制作已停止');
+      }
     } catch (err) {
       onNotify(`渲染失败: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setRendering(false);
     }
+  };
+
+  const handleStopRender = async () => {
+    if (!draftProject) return;
+    await window.autoReel.cancelProduction(draftProject.id);
+    onNotify('已发送停止制作指令，正在释放渲染进程...');
   };
 
   const updateScene = (idx: number, patch: Partial<VideoStoryboard['scenes'][number]>) => {
@@ -430,7 +441,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                           onChange={(e) => updateScene(idx, { beatDropSilence: e.target.checked })}
                           className="accent-amber-500"
                         />
-                        0.25s 真空重音
+                        丝滑呼吸重音
                       </label>
                       {scene.twistEffect && scene.twistEffect !== 'smooth-cut' && (
                         <input
@@ -446,16 +457,26 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               ))}
             </div>
 
-            <button
-              onClick={handleRenderVideo}
-              disabled={rendering}
-              className="w-full py-3 rounded-xl bg-gradient-to-r from-amber-500 via-rose-500 to-indigo-600 hover:opacity-95 disabled:opacity-50 text-white text-sm font-bold flex items-center justify-center gap-2 shadow-lg shadow-rose-500/20"
-            >
-              {rendering ? <Loader2 size={16} className="animate-spin" /> : <Sparkles size={16} />}
-              {rendering
-                ? '正在拉取动态实拍视频、合成配音并渲染双端大片...'
-                : '一键出片（8镜头真动态视频 + 神经网络配音 + 电影原声与音效）'}
-            </button>
+            <div className="flex items-center gap-2.5">
+              <button
+                onClick={handleRenderVideo}
+                disabled={rendering}
+                className="flex-1 py-3 rounded-xl bg-gradient-to-r from-amber-500 via-rose-500 to-indigo-600 hover:opacity-95 disabled:opacity-50 text-white text-sm font-bold flex items-center justify-center gap-2 shadow-lg shadow-rose-500/20"
+              >
+                {rendering ? <Loader2 size={16} className="animate-spin" /> : <Sparkles size={16} />}
+                {rendering
+                  ? '正在拉取动态实拍视频、丝滑混音并渲染大片...'
+                  : '一键出片（8镜头真动态视频 + 丝滑电影配乐与转折音效）'}
+              </button>
+              {rendering && (
+                <button
+                  onClick={handleStopRender}
+                  className="px-4 py-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-sm font-bold flex items-center gap-1.5 shadow-lg shrink-0"
+                >
+                  <Square size={13} fill="currentColor" /> 停止制作
+                </button>
+              )}
+            </div>
           </div>
         )}
       </div>

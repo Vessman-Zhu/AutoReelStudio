@@ -2,7 +2,7 @@ import cron, { type ScheduledTask } from 'node-cron';
 import type { PillarId, ScheduleConfig } from '../../shared/types';
 import { store } from '../store/db';
 import { fetchDailyTopics, pickNextTopic } from './topicService';
-import { generateAndRenderFromTopic } from './pipelineService';
+import { cancelProjectProduction, generateAndRenderFromTopic } from './pipelineService';
 import { publishProjectToPlatform } from './publish/publishManager';
 
 class SchedulerService {
@@ -10,6 +10,12 @@ class SchedulerService {
   private publishJob: ScheduledTask | null = null;
   private isGeneratingBatch = false;
   private isPublishingBatch = false;
+  private batchCancelRequested = false;
+
+  cancelBatchGeneration(): { cancelled: number } {
+    this.batchCancelRequested = true;
+    return cancelProjectProduction();
+  }
 
   start(): void {
     this.reload();
@@ -45,6 +51,7 @@ class SchedulerService {
       return { generated: 0, errors: ['已有批量生产任务正在运行中'] };
     }
     this.isGeneratingBatch = true;
+    this.batchCancelRequested = false;
     const errors: string[] = [];
     let generated = 0;
 
@@ -57,17 +64,27 @@ class SchedulerService {
           : ['west-insight', 'huaxia-history', 'china-tech'];
 
       for (let i = 0; i < cfg.dailyCount; i++) {
+        if (this.batchCancelRequested) {
+          errors.push('已手动停止批量制作');
+          break;
+        }
         const pillarId = pillars[i % pillars.length];
         try {
           const topic = await pickNextTopic(pillarId);
-          await generateAndRenderFromTopic({
+          const proj = await generateAndRenderFromTopic({
             topic: topic.title,
             summary: topic.summary,
             source: `三赛道定时日更 · ${topic.source}`,
             templateId: pillarId,
             visualStyle: topic.recommendedStyle,
           });
-          generated++;
+          if (proj.status === 'READY') {
+            generated++;
+          }
+          if (this.batchCancelRequested) {
+            errors.push('已手动停止批量制作');
+            break;
+          }
         } catch (err) {
           errors.push(err instanceof Error ? err.message : String(err));
         }
@@ -76,6 +93,7 @@ class SchedulerService {
       store.updateSchedule({ lastRunAt: new Date().toISOString() });
     } finally {
       this.isGeneratingBatch = false;
+      this.batchCancelRequested = false;
     }
 
     return { generated, errors };

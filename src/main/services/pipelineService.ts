@@ -14,10 +14,28 @@ import { generateStoryboard } from './llmService';
 import { synthesizeAllScenes } from './ttsService';
 import { generateSceneVisuals } from './imageService';
 import { ensureCinemaAudioPack } from './bgmService';
-import { renderStoryboardAssets } from './renderService';
+import { ProductionCancelledError, renderStoryboardAssets } from './renderService';
 
 export type ProgressListener = (event: PipelineProgressEvent) => void;
 const listeners = new Set<ProgressListener>();
+const activeControllers = new Map<string, AbortController>();
+
+export function cancelProjectProduction(projectId?: string): { cancelled: number } {
+  let cancelled = 0;
+  if (projectId) {
+    const ctrl = activeControllers.get(projectId);
+    if (ctrl) {
+      ctrl.abort();
+      cancelled++;
+    }
+  } else {
+    for (const ctrl of activeControllers.values()) {
+      ctrl.abort();
+      cancelled++;
+    }
+  }
+  return { cancelled };
+}
 
 export function onPipelineProgress(fn: ProgressListener): () => void {
   listeners.add(fn);
@@ -124,7 +142,16 @@ export async function runProjectRenderPipeline(
     emitProgress(project!.id, status, progress, statusMessage);
   };
 
+  const controller = new AbortController();
+  activeControllers.set(project.id, controller);
+  const checkCancelled = () => {
+    if (controller.signal.aborted) {
+      throw new ProductionCancelledError();
+    }
+  };
+
   try {
+    checkCancelled();
     // 1. 神经网络快节奏纪录片播音合成（+6% 黄金语速，0.18s 紧凑气口）
     update('GENERATING_AUDIO', 12, '正在合成微软神经网络播音（快节奏短视频语速）...');
     const ttsResult = await synthesizeAllScenes(
@@ -137,7 +164,8 @@ export async function runProjectRenderPipeline(
       }
     );
 
-    // 2. 逐镜 1 对 1 语义匹配真实动态 HD MP4 实拍流 + 情绪精准电影原声与好莱坞音效
+    checkCancelled();
+    // 2. 逐镜 1 对 1 语义匹配真实动态 HD MP4 实拍流 + 情绪精准电影原声与丝滑转场音效
     update('GENERATING_VISUALS', 34, '正在为每个镜头匹配专属高清动态 MP4 实拍流与电影原声...');
     const [visualRes, audioPack] = await Promise.all([
       generateSceneVisuals({
@@ -156,6 +184,7 @@ export async function runProjectRenderPipeline(
       ensureCinemaAudioPack(project.storyboard.bgmMood || project.templateId, bgmDir),
     ]);
 
+    checkCancelled();
     const readyStoryboard: VideoStoryboard = {
       ...project.storyboard,
       bgmPath: audioPack.bgmPath,
@@ -172,11 +201,12 @@ export async function runProjectRenderPipeline(
       storyboard: readyStoryboard,
     });
 
-    // 3. Remotion 24fps 真动态合成渲染
+    // 3. Remotion 24fps 真动态合成渲染（支持随时通过「停止制作」中止）
     const outputs = await renderStoryboardAssets({
       storyboard: readyStoryboard,
       outputDir: projectDir,
       renderBothRatios: settings.renderBothRatios,
+      abortSignal: controller.signal,
       onProgress: (renderPct, stage) => {
         const mapped = 54 + Math.round((renderPct / 100) * 44);
         update('RENDERING_VIDEO', mapped, stage);
@@ -186,7 +216,7 @@ export async function runProjectRenderPipeline(
     const summaryTag = [
       ttsResult.usedNeuralTts ? '微软神经网络播音' : '本地人声',
       `真动态视频镜头×${visualRes.videoShotCount}`,
-      audioPack.sfxWhooshPath ? '精准电影原声+转场音效' : '电影原声',
+      '丝滑电影原声与转折音效',
     ].join(' · ');
 
     update('READY', 100, `院线级动态短视频已就绪（${summaryTag}）`, {
@@ -197,9 +227,15 @@ export async function runProjectRenderPipeline(
 
     return project;
   } catch (err) {
+    if (err instanceof ProductionCancelledError || controller.signal.aborted) {
+      update('PENDING', 0, '已手动停止制作', { error: undefined });
+      return project;
+    }
     const msg = err instanceof Error ? err.message : String(err);
     update('FAILED', project.progress, `生产失败: ${msg}`, { error: msg });
     throw err;
+  } finally {
+    activeControllers.delete(project.id);
   }
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "autoreel-studio",
-  "version": "3.3.0",
+  "version": "3.3.1",
   "description": "零 API Key 院线级三赛道 AI 视频全自动工场",
   "author": "AutoReel Studio",
   "main": "dist-electron/main/index.js",
