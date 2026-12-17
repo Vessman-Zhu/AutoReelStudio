@@ -164,6 +164,7 @@ function registerIpcHandlers(): void {
       outputDir: settings.outputDir,
       ollamaOnline: ollama.online,
       ollamaModels: ollama.models,
+      cloudLlmConfigured: Boolean(settings.llmApiKey?.trim() && settings.llmApiBaseUrl?.trim()),
       browserFound: Boolean(settings.browserExecutablePath && fs.existsSync(settings.browserExecutablePath)),
       browserPath: settings.browserExecutablePath,
       edgeTtsReady,
@@ -203,6 +204,7 @@ function registerIpcHandlers(): void {
         topic: string;
         summary?: string;
         source?: string;
+        sourceUrl?: string;
         templateId: PillarId;
         visualStyle?: VisualStyle;
         productionMode?: ProductionMode;

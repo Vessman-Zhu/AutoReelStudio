@@ -39,6 +39,7 @@ export interface AutoReelAPI {
     topic: string;
     summary?: string;
     source?: string;
+    sourceUrl?: string;
     templateId: PillarId;
     visualStyle?: VisualStyle;
     productionMode?: ProductionMode;

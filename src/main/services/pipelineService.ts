@@ -91,6 +91,7 @@ export async function createDraftProject(params: {
   topic: string;
   summary?: string;
   source?: string;
+  sourceUrl?: string;
   templateId: PillarId;
   visualStyle?: VisualStyle;
   productionMode?: ProductionMode;
@@ -101,6 +102,7 @@ export async function createDraftProject(params: {
   const { storyboard, engine } = await generateStoryboard({
     topic: params.topic,
     summary: params.summary,
+    sourceUrl: params.sourceUrl,
     templateId: params.templateId,
     visualStyle: params.visualStyle,
     productionMode: mode,
@@ -109,6 +111,16 @@ export async function createDraftProject(params: {
   });
 
   const now = new Date().toISOString();
+  const qr = storyboard.qualityReport;
+  const engineLabel =
+    engine === 'cloud-llm'
+      ? '云端大模型'
+      : engine === 'ollama'
+      ? '本地 Ollama'
+      : '事实驱动递进引擎';
+  const qualitySuffix = qr
+    ? ` · 主题紧扣 ${qr.topicRelevanceScore}分${qr.usedSourceArticle ? '（已抓取原文事实）' : ''}`
+    : '';
   const project: VideoProject = {
     id: `cinema_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
     topic: params.topic,
@@ -117,10 +129,7 @@ export async function createDraftProject(params: {
     visualStyle: storyboard.visualStyle,
     status: 'PENDING',
     progress: 10,
-    statusMessage:
-      engine === 'ollama'
-        ? `已由本地 Ollama 拆解 ${storyboard.scenes.length} 镜头快切分镜脚本`
-        : `已生成 ${storyboard.scenes.length} 镜头快节奏动态实拍脚本`,
+    statusMessage: `已由${engineLabel}生成 ${storyboard.scenes.length} 镜循序渐进脚本${qualitySuffix}`,
     storyboard,
     outputs: {},
     publishRecords: [],
@@ -301,6 +310,7 @@ export async function generateAndRenderFromTopic(params: {
   topic: string;
   summary?: string;
   source?: string;
+  sourceUrl?: string;
   templateId: PillarId;
   visualStyle?: VisualStyle;
   voiceId?: string;

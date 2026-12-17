@@ -120,6 +120,15 @@ export interface SceneItem {
   wordTimings?: WordTiming[];
 }
 
+export interface StoryboardQualityReport {
+  topicRelevanceScore: number; // 0~100 主题紧扣度评分
+  clicheCount: number;         // 检出的套话/空洞口号数
+  progressionScore: number;    // 0~100 循序渐进结构评分
+  engine: 'cloud-llm' | 'ollama' | 'builtin-fact';
+  usedSourceArticle: boolean;
+  warnings: string[];
+}
+
 export interface VideoStoryboard {
   id: string;
   templateId: PillarId;
@@ -134,6 +143,9 @@ export interface VideoStoryboard {
   coverTitle: string;
   coverSubtitle: string;
   coverBadge: string;
+  outroTitle?: string;             // 主题专属片尾收束标题（替代通用套话落版）
+  outroCta?: string;               // 主题专属评论区互动提问
+  qualityReport?: StoryboardQualityReport;
   voiceId: string;
   bgmMood: PillarId;
   bgmPath?: string;
@@ -222,6 +234,9 @@ export interface AppSettings {
   outputDir: string;
   ollamaBaseUrl: string;
   ollamaModel: string;
+  llmApiBaseUrl?: string;         // 可选：OpenAI 兼容大模型接口（如 DeepSeek / 通义千问 / 豆包 / OpenAI）
+  llmApiKey?: string;             // 可选：云端大模型 API Key（留空则自动走 Ollama 或零 API 事实引擎）
+  llmApiModel?: string;           // 可选：云端大模型名称（如 deepseek-chat / qwen-plus / gpt-4o-mini）
   defaultVoiceId: string;
   historyVoiceId: string;
   techVoiceId: string;
@@ -272,6 +287,7 @@ export interface EnvironmentHealth {
   outputDir: string;
   ollamaOnline: boolean;
   ollamaModels: string[];
+  cloudLlmConfigured?: boolean;
   browserFound: boolean;
   browserPath: string;
   edgeTtsReady: boolean;

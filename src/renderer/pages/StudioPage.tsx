@@ -77,6 +77,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const [pillarFilter, setPillarFilter] = useState<'all' | PillarId>('all');
   const [topicInput, setTopicInput] = useState('');
   const [summaryInput, setSummaryInput] = useState('');
+  const [sourceUrlInput, setSourceUrlInput] = useState<string | undefined>(undefined);
   const [pillarId, setPillarId] = useState<PillarId>('huaxia-history');
   const [visualStyle, setVisualStyle] = useState<VisualStyle>('cinema-documentary');
   const [productionMode, setProductionMode] = useState<ProductionMode>('hybrid-editorial');
@@ -123,6 +124,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const handlePickTopic = (t: TopicCandidate) => {
     setTopicInput(t.title);
     setSummaryInput(t.summary);
+    setSourceUrlInput(t.url);
     setPillarId(t.category);
     setVisualStyle(t.recommendedStyle);
     const meta = PILLAR_REGISTRY.find((p) => p.id === t.category);
@@ -196,6 +198,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       const proj = await window.autoReel.createDraftProject({
         topic: topicInput.trim(),
         summary: summaryInput.trim(),
+        sourceUrl: sourceUrlInput,
         templateId: pillarId,
         visualStyle,
         productionMode,
@@ -351,9 +354,30 @@ export const StudioPage: React.FC<StudioPageProps> = ({
             <label className="text-xs text-zinc-400 block mb-1.5">选题主题</label>
             <input
               value={topicInput}
-              onChange={(e) => setTopicInput(e.target.value)}
-              placeholder="点击左侧三大赛道选题，或输入自定义正能量选题..."
+              onChange={(e) => {
+                setTopicInput(e.target.value);
+                setSourceUrlInput(undefined);
+              }}
+              placeholder="点击左侧三大赛道选题，或输入自定义选题..."
               className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-900 border border-zinc-700/80 text-sm text-white focus:outline-none focus:border-amber-500"
+            />
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label className="text-xs text-zinc-400">核心事实 / 背景资料（自动填充，可补充具体数据与细节）</label>
+              {sourceUrlInput && (
+                <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300">
+                  已关联原文自动抓事实
+                </span>
+              )}
+            </div>
+            <textarea
+              rows={2}
+              value={summaryInput}
+              onChange={(e) => setSummaryInput(e.target.value)}
+              placeholder="粘贴关键数据、型号参数或背景摘要，剧本与图表将 100% 围绕这些事实循序渐进展开..."
+              className="w-full px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-zinc-200 focus:outline-none focus:border-amber-500"
             />
           </div>
 
@@ -437,13 +461,20 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         {/* 8 镜头快切分镜编辑区 */}
         {storyboard && (
           <div className="pt-3 border-t border-zinc-800 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <h3 className="text-sm font-semibold text-white">
-                2. {storyboard.scenes.length} 镜头快切脚本与动态素材关键词
+                2. {storyboard.scenes.length} 镜头循序渐进分镜脚本
               </h3>
-              <span className="text-xs text-amber-400">
-                {timeline?.fps ?? targetFps}fps PNG+CRF15 超清 · 预估 {timeline?.totalDurationSeconds ?? 0}s
-              </span>
+              <div className="flex items-center gap-2 text-xs">
+                {storyboard.qualityReport && (
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 font-medium">
+                    紧扣度 {storyboard.qualityReport.topicRelevanceScore} · 套话 {storyboard.qualityReport.clicheCount}
+                  </span>
+                )}
+                <span className="text-amber-400">
+                  {timeline?.fps ?? targetFps}fps · 预估 {timeline?.totalDurationSeconds ?? 0}s
+                </span>
+              </div>
             </div>
 
             <div className="space-y-2.5">

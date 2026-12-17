@@ -75,6 +75,7 @@ class SchedulerService {
             topic: topic.title,
             summary: topic.summary,
             source: `三赛道定时日更 · ${topic.source}`,
+            sourceUrl: topic.url,
             templateId: pillarId,
             visualStyle: topic.recommendedStyle,
           });

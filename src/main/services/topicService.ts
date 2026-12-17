@@ -351,7 +351,10 @@ const GOOGLE_NEWS_QUERIES: Record<PillarId, Array<{ label: string; query: string
  * 噪声与无关内容黑名单（剔除消费促销、会员卡、娱乐八卦、游戏教程等非目标内容）
  */
 const NOISE_FILTER_REGEX =
-  /山姆|闲鱼|会员卡|优惠券|满减|抽奖|红包|手游|王者荣耀|原神|吃鸡|恋情|出轨|离婚|明星|综艺|八卦|穿搭|美食食谱|NAS\s*远程开机|一日一技|云盘回应|免费赠送|广告|软文|招聘|股价涨停|涨跌停|彩票|星座|运势|长城汽车|长城证券|长城基金|长城宽带|券商晨会|调研队|实践活动|暑期实践|主力资金|股吧|业绩快报|财报电话会|午评|早评|收评|涨停板|概念股/;
+  /山姆|闲鱼|会员卡|优惠券|满减|抽奖|红包|手游|王者荣耀|原神|吃鸡|恋情|出轨|离婚|明星|综艺|八卦|穿搭|美食食谱|NAS\s*远程开机|一日一技|云盘回应|免费赠送|广告|软文|招聘|股价涨停|涨跌停|彩票|星座|运势|长城汽车|长城证券|长城基金|长城宽带|券商晨会|调研队|实践活动|暑期实践|主力资金|股吧|业绩快报|财报电话会|午评|早评|收评|涨停板|概念股|扣子搜|你们都没有用过|妙妙屋|暴打弱智吧|保姆级教程|零基础安装|网盘领取/;
+
+const WEST_GEO_ANCHOR_REGEX =
+  /美国|美债|美联储|华尔街|硅谷|加州|底特律|纽约|波音|白宫|欧洲|欧盟|德国|法国|英国|伦敦|日本|日元|东京|大阪|韩国|首尔|三星|丰田|大众|奥迪|奔驰|宝马|日产|本田|欧美|西方/;
 
 const WEST_MATCH_REGEX =
   /美国|美债|美联储|华尔街|硅谷|波音|白宫|欧洲|欧盟|德国|法国|英国|日本|日元|韩国|三星|财阀|裁员|关厂|通胀|停摆|衰退|能源危机|基建|汽车巨头|关税|老龄化|生育率/;
@@ -393,9 +396,10 @@ function cleanSnippet(raw: string | undefined, fallback: string): string {
     .replace(/&amp;/gi, '&')
     .replace(/&quot;/gi, '"')
     .replace(/&#39;/gi, "'")
+    .replace(/(?:最后)?(?:求观众老爷们?|求各位|记得).{0,24}(?:三连|关注|投币|点赞).*$/g, '')
     .replace(/\s+/g, ' ')
     .trim();
-  return (text || fallback).slice(0, 140);
+  return (text || fallback).slice(0, 220);
 }
 
 function isCleanTitle(title: string): boolean {
@@ -449,8 +453,8 @@ async function fetchGoogleNewsForPillar(
         for (const item of items) {
           const parsed = parseGoogleNewsTitle(item.title ?? '', q.label);
           if (!isCleanTitle(parsed.title)) continue;
-          // 过滤偏离该赛道的标题（且严防「大唐新能源/绿电」等现代产业新闻误混入历史赛道！）
-          if (pillar === 'west-insight' && !WEST_MATCH_REGEX.test(parsed.title)) continue;
+          // 过滤偏离该赛道的标题（欧美日韩必须包含欧美日韩地域/实体锚点，严防南非等非目标地区误入）
+          if (pillar === 'west-insight' && (!WEST_GEO_ANCHOR_REGEX.test(parsed.title) || !WEST_MATCH_REGEX.test(parsed.title))) continue;
           if (
             pillar === 'huaxia-history' &&
             (!HISTORY_MATCH_REGEX.test(parsed.title) || MODERN_ENERGY_TECH_GUARD.test(parsed.title))
@@ -489,7 +493,7 @@ async function fetchChinaNewsWorld(now: string, used: Set<string>): Promise<Topi
     const feed = await parser.parseURL('https://www.chinanews.com.cn/rss/world.xml');
     for (const item of (feed.items ?? []).slice(0, 25)) {
       const title = (item.title ?? '').replace(/\s+/g, ' ').trim();
-      if (!isCleanTitle(title) || !WEST_MATCH_REGEX.test(title)) continue;
+      if (!isCleanTitle(title) || !WEST_GEO_ANCHOR_REGEX.test(title) || !WEST_MATCH_REGEX.test(title)) continue;
       results.push({
         id: makeId(`chinanews-${title}`),
         title,
@@ -546,7 +550,7 @@ async function fetchBilibiliKnowledgeAndTech(now: string, used: Set<string>): Pr
           if (TECH_MATCH_REGEX.test(title)) category = 'china-tech';
           else if (HISTORY_MATCH_REGEX.test(title) && !MODERN_ENERGY_TECH_GUARD.test(title)) {
             category = 'huaxia-history';
-          } else if (WEST_MATCH_REGEX.test(title)) category = 'west-insight';
+          } else if (WEST_GEO_ANCHOR_REGEX.test(title) && WEST_MATCH_REGEX.test(title)) category = 'west-insight';
           if (!category) continue;
 
           results.push({
@@ -582,7 +586,7 @@ async function fetchFilteredItHome(now: string, used: Set<string>): Promise<Topi
 
       let category: PillarId | null = null;
       if (TECH_MATCH_REGEX.test(title)) category = 'china-tech';
-      else if (WEST_MATCH_REGEX.test(title)) category = 'west-insight';
+      else if (WEST_GEO_ANCHOR_REGEX.test(title) && WEST_MATCH_REGEX.test(title)) category = 'west-insight';
       if (!category) continue;
 
       results.push({

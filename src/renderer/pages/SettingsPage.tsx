@@ -187,9 +187,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             detail: health?.edgeTtsReady ? '云健/云扬在线' : '本地人声兜底',
           },
           {
-            label: '本地 Ollama 脚本',
-            ok: health?.ollamaOnline,
-            detail: health?.ollamaOnline ? `${health.ollamaModels.length} 个模型` : '内置院线引擎',
+            label: '剧本大模型引擎',
+            ok: Boolean(health?.cloudLlmConfigured || health?.ollamaOnline),
+            detail: health?.cloudLlmConfigured
+              ? '云端 LLM 已就绪'
+              : health?.ollamaOnline
+              ? `Ollama ${health.ollamaModels.length} 模型`
+              : '事实递进引擎',
           },
           {
             label: '发布浏览器内核',
@@ -219,17 +223,17 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         ))}
       </div>
 
-      {health && !health.ollamaOnline && (
+      {health && !health.ollamaOnline && !health.cloudLlmConfigured && (
         <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 p-4 text-xs text-amber-100 space-y-1.5">
           <div className="font-semibold flex items-center gap-2">
-            <Cpu size={15} /> 可选扩展：接入本地 Ollama 解锁无限原创剧本
+            <Cpu size={15} /> 可选升级：接入云端大模型（DeepSeek/千问等）或本地 Ollama 进一步提升深度原创度
           </div>
           <p className="text-amber-100/80">
-            安装 Ollama 后执行
+            未配置 API Key 时已默认启用「原文事实抓取 + 8 镜循序渐进引擎」；若在下方填写兼容 OpenAI 格式的 API Key（或运行
             <code className="mx-1 px-2 py-0.5 rounded bg-black/50 text-amber-300">
-              ollama pull qwen2.5:3b
+              ollama pull qwen2.5:7b
             </code>
-            即可在纯 CPU 环境下自动根据任何新热点撰写 8 镜头快切院线纪录片脚本。
+            ），将自动启用大模型联合生成专属分镜文案与同步可视化图表。
           </p>
         </div>
       )}
@@ -267,6 +271,42 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               onChange={(e) => setForm({ ...form, ollamaModel: e.target.value })}
               className="w-full px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-700 text-sm text-white"
             />
+          </div>
+        </div>
+
+        <div className="pt-2 border-t border-zinc-800/80 space-y-2.5">
+          <div className="text-xs font-semibold text-zinc-200">
+            可选：云端 OpenAI 兼容大模型（优先用于深度原创 8 镜脚本与同步图表，留空则走 Ollama / 零 API 事实引擎）
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label className="text-[11px] text-zinc-400 block mb-1">API Base URL</label>
+              <input
+                value={form.llmApiBaseUrl ?? ''}
+                onChange={(e) => setForm({ ...form, llmApiBaseUrl: e.target.value })}
+                placeholder="https://api.deepseek.com/v1"
+                className="w-full px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-700 text-xs text-white"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] text-zinc-400 block mb-1">API Key（本地保存）</label>
+              <input
+                type="password"
+                value={form.llmApiKey ?? ''}
+                onChange={(e) => setForm({ ...form, llmApiKey: e.target.value })}
+                placeholder="sk-...（留空不启用）"
+                className="w-full px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-700 text-xs text-white"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] text-zinc-400 block mb-1">模型名称</label>
+              <input
+                value={form.llmApiModel ?? ''}
+                onChange={(e) => setForm({ ...form, llmApiModel: e.target.value })}
+                placeholder="deepseek-chat / qwen-plus"
+                className="w-full px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-700 text-xs text-white"
+              />
+            </div>
           </div>
         </div>
 

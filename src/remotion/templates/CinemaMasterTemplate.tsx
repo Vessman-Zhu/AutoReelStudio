@@ -657,28 +657,27 @@ export const CinemaMasterTemplate: React.FC<{ storyboard: VideoStoryboard }> = (
           <div
             style={{
               color: '#ffffff',
-              fontSize: isVertical ? 50 : 48,
+              fontSize: isVertical ? 46 : 44,
               fontWeight: 800,
-              letterSpacing: 6,
+              letterSpacing: isHistory ? 4 : 2,
+              lineHeight: 1.3,
               fontFamily: titleFont,
             }}
           >
-            {isHistory
-              ? '铭记辉煌华夏 · 传承千年风骨'
-              : pillar === 'china-tech'
-              ? '致敬中国智造 · 共赴星辰大海'
-              : '清醒看世界 · 踏实走好中国路'}
+            {storyboard.outroTitle || storyboard.coverTitle || storyboard.title}
           </div>
           <div
             style={{
               marginTop: 18,
               color: '#fde68a',
-              fontSize: isVertical ? 26 : 23,
-              letterSpacing: 3,
+              fontSize: isVertical ? 25 : 22,
+              letterSpacing: 1.5,
+              lineHeight: 1.45,
+              maxWidth: isVertical ? 840 : 1200,
               fontFamily: '"Microsoft YaHei UI", sans-serif',
             }}
           >
-            点赞 · 收藏 · 关注 · 每日更新超清深度短片
+            {storyboard.outroCta || '评论区留下你的观点 · 关注持续看硬核深度拆解'}
           </div>
         </AbsoluteFill>
       </Sequence>
