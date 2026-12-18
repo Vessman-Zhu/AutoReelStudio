@@ -2,6 +2,11 @@ import fs from 'fs';
 import path from 'path';
 import { execFile } from 'child_process';
 import { VOICE_OPTIONS, type SceneItem, type WordTiming } from '../../shared/types';
+import {
+  buildCinemaSubtitles,
+  normalizeSubtitleDisplayText,
+  prepareTextForTts,
+} from '../../shared/speechSubtitle';
 
 const EDGE_TTS_SPACE = 'https://innoai-edge-tts-text-to-speech.hf.space';
 
@@ -103,44 +108,6 @@ function readWavDurationSeconds(filePath: string, fallbackTextLength: number): n
     // ignore
   }
   return Math.max(2.8, Number((fallbackTextLength / 5.0).toFixed(2)));
-}
-
-function buildCinemaSubtitles(text: string, durationSeconds: number): WordTiming[] {
-  const clean = text.replace(/\s+/g, '').trim();
-  if (!clean) return [];
-
-  const rawClauses = clean
-    .split(/([，。！？；：、,.!?;:])/)
-    .reduce<string[]>((acc, cur) => {
-      if (!cur || /^[，。！？；：、,.!?;:]$/.test(cur)) return acc;
-      acc.push(cur);
-      return acc;
-    }, [])
-    .filter((s) => s.trim().length > 0);
-
-  const clauses: string[] = [];
-  for (const c of rawClauses) {
-    if (c.length > 15) {
-      const mid = Math.ceil(c.length / 2);
-      clauses.push(c.slice(0, mid), c.slice(mid));
-    } else {
-      clauses.push(c);
-    }
-  }
-
-  const totalChars = clauses.reduce((sum, s) => sum + s.length, 0) || 1;
-  const effectiveMs = Math.max(900, Math.round((durationSeconds - 0.18) * 1000));
-  let cursor = 60;
-  return clauses.map((clause) => {
-    const span = Math.max(380, Math.round((clause.length / totalChars) * (effectiveMs - 80)));
-    const item: WordTiming = {
-      text: clause,
-      startMs: cursor,
-      endMs: Math.min(effectiveMs + 80, cursor + span),
-    };
-    cursor += span;
-    return item;
-  });
 }
 
 function resolveGradioVoiceLabel(voiceId: string): string {
@@ -275,6 +242,7 @@ async function synthesizeWithMacSpeech(text: string, wavPath: string): Promise<b
 
 export async function synthesizeSceneAudio(params: {
   text: string;
+  subtitleText?: string;
   voiceId: string;
   outDir: string;
   fileStem: string;
@@ -288,14 +256,18 @@ export async function synthesizeSceneAudio(params: {
   fs.mkdirSync(params.outDir, { recursive: true });
   const mp3Path = path.join(params.outDir, `${params.fileStem}.mp3`);
 
-  // 语速 +6%：短视频黄金播报节奏，利落有力、绝不拖沓
-  const neuralOk = await synthesizeWithNeuralSpace(params.text, params.voiceId, mp3Path, 6);
+  // 口播文本专项分词与气口规范化（避免连贯词语、数字百分比被拆成两口气）；画面字幕保留精炼书面原貌
+  const spokenText = prepareTextForTts(params.text) || params.text;
+  const displayText = normalizeSubtitleDisplayText(params.subtitleText || params.text) || params.text;
+
+  // 语速 +4%：兼顾短视频紧凑节奏与中文词组清晰吐字，避免急促断词
+  const neuralOk = await synthesizeWithNeuralSpace(spokenText, params.voiceId, mp3Path, 4);
   if (neuralOk) {
-    const durationInSeconds = measureMp3DurationSeconds(mp3Path, params.text.length);
+    const durationInSeconds = measureMp3DurationSeconds(mp3Path, spokenText.length);
     return {
       audioPath: mp3Path,
       durationInSeconds,
-      wordTimings: buildCinemaSubtitles(params.text, durationInSeconds),
+      wordTimings: buildCinemaSubtitles(displayText, durationInSeconds),
       usedNeuralTts: true,
       engine: 'neural-edge-tts',
     };
@@ -303,36 +275,36 @@ export async function synthesizeSceneAudio(params: {
 
   const wavPath = path.join(params.outDir, `${params.fileStem}.wav`);
   if (process.platform === 'darwin') {
-    const macOk = await synthesizeWithMacSpeech(params.text, wavPath);
+    const macOk = await synthesizeWithMacSpeech(spokenText, wavPath);
     if (macOk) {
-      const durationInSeconds = readWavDurationSeconds(wavPath, params.text.length);
+      const durationInSeconds = readWavDurationSeconds(wavPath, spokenText.length);
       return {
         audioPath: wavPath,
         durationInSeconds,
-        wordTimings: buildCinemaSubtitles(params.text, durationInSeconds),
+        wordTimings: buildCinemaSubtitles(displayText, durationInSeconds),
         usedNeuralTts: false,
         engine: 'mac-speech',
       };
     }
   } else {
-    const winOk = await synthesizeWithWindowsSpeech(params.text, wavPath);
+    const winOk = await synthesizeWithWindowsSpeech(spokenText, wavPath);
     if (winOk) {
-      const durationInSeconds = readWavDurationSeconds(wavPath, params.text.length);
+      const durationInSeconds = readWavDurationSeconds(wavPath, spokenText.length);
       return {
         audioPath: wavPath,
         durationInSeconds,
-        wordTimings: buildCinemaSubtitles(params.text, durationInSeconds),
+        wordTimings: buildCinemaSubtitles(displayText, durationInSeconds),
         usedNeuralTts: false,
         engine: 'windows-speech',
       };
     }
   }
 
-  const durationInSeconds = Math.max(3.0, Number((params.text.length / 5.0).toFixed(2)));
+  const durationInSeconds = Math.max(3.0, Number((spokenText.length / 5.0).toFixed(2)));
   return {
     audioPath: '',
     durationInSeconds,
-    wordTimings: buildCinemaSubtitles(params.text, durationInSeconds),
+    wordTimings: buildCinemaSubtitles(displayText, durationInSeconds),
     usedNeuralTts: false,
     engine: 'silent',
   };
@@ -350,8 +322,10 @@ export async function synthesizeAllScenes(
 
   for (let i = 0; i < scenes.length; i++) {
     const scene = scenes[i];
+    const cleanSubtitle = normalizeSubtitleDisplayText(scene.subtitleText || scene.narration);
     const result = await synthesizeSceneAudio({
       text: scene.narration,
+      subtitleText: cleanSubtitle,
       voiceId,
       outDir,
       fileStem: `shot_${i + 1}`,
@@ -360,6 +334,7 @@ export async function synthesizeAllScenes(
     lastEngine = result.engine;
     updated.push({
       ...scene,
+      subtitleText: cleanSubtitle,
       audioPath: result.audioPath || undefined,
       durationInSeconds: result.durationInSeconds,
       wordTimings: result.wordTimings,

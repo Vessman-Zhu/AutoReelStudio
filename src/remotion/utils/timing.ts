@@ -1,4 +1,5 @@
-import type { SceneItem, TwistEffectType, VideoFps, VideoStoryboard } from '../../shared/types';
+import type { SceneItem, TwistEffectType, VideoFps, VideoStoryboard, WordTiming } from '../../shared/types';
+import { buildCinemaSubtitles, normalizeSubtitleDisplayText } from '../../shared/speechSubtitle';
 
 // 默认 30fps（抖音/B站百万粉大 V 流畅黄金标准），并支持 60fps 极致丝滑高刷动态适配
 export const DEFAULT_FPS: VideoFps = 30;
@@ -75,14 +76,69 @@ export function computeTimeline(storyboard: VideoStoryboard): {
   };
 }
 
-export function getActiveSubtitle(scene: SceneItem, localFrame: number, fps: number = DEFAULT_FPS): string {
-  const timings = scene.wordTimings;
-  if (!timings || timings.length === 0) {
-    return scene.subtitleText || scene.narration;
+function hasLegacyBrokenNumberSplit(timings: WordTiming[], sourceText: string): boolean {
+  if (!sourceText || timings.length < 2) return false;
+  // 旧版字幕曾按 "." / "," / ":" 切分，导致 "54.9%" 被拆成 "54" 和 "9%"
+  if (!/\d[.,:]\d/.test(sourceText)) return false;
+  for (let i = 0; i < timings.length - 1; i++) {
+    const a = timings[i].text.trim();
+    const b = timings[i + 1].text.trim();
+    if (/\d$/.test(a) && /^\d/.test(b)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function resolveSceneSubtitleTimings(scene: SceneItem): WordTiming[] {
+  const sourceText = normalizeSubtitleDisplayText(scene.subtitleText || scene.narration || '');
+  const existing = scene.wordTimings;
+  if (existing && existing.length > 0 && !hasLegacyBrokenNumberSplit(existing, sourceText)) {
+    return existing;
+  }
+  if (!sourceText) return [];
+  return buildCinemaSubtitles(sourceText, Math.max(2.6, scene.durationInSeconds || 4.0));
+}
+
+export function getActiveSubtitleCue(
+  scene: SceneItem,
+  localFrame: number,
+  fps: number = DEFAULT_FPS
+): { text: string; cueIndex: number; cueStartMs: number; cueEndMs: number } {
+  const timings = resolveSceneSubtitleTimings(scene);
+  if (timings.length === 0) {
+    return {
+      text: normalizeSubtitleDisplayText(scene.subtitleText || scene.narration || ''),
+      cueIndex: 0,
+      cueStartMs: 0,
+      cueEndMs: Math.round((scene.durationInSeconds || 4.0) * 1000),
+    };
   }
   const currentMs = (localFrame / fps) * 1000;
-  const matched = timings.find((w) => currentMs >= w.startMs && currentMs <= w.endMs);
-  if (matched) return matched.text;
-  if (currentMs < timings[0].startMs) return timings[0].text;
-  return timings[timings.length - 1].text;
+  for (let i = 0; i < timings.length; i++) {
+    const w = timings[i];
+    const isLast = i === timings.length - 1;
+    if (currentMs >= w.startMs && (isLast || currentMs < w.endMs)) {
+      return { text: w.text, cueIndex: i, cueStartMs: w.startMs, cueEndMs: w.endMs };
+    }
+  }
+  if (currentMs < timings[0].startMs) {
+    return {
+      text: timings[0].text,
+      cueIndex: 0,
+      cueStartMs: timings[0].startMs,
+      cueEndMs: timings[0].endMs,
+    };
+  }
+  const last = timings[timings.length - 1];
+  return {
+    text: last.text,
+    cueIndex: timings.length - 1,
+    cueStartMs: last.startMs,
+    cueEndMs: last.endMs,
+  };
+}
+
+export function getActiveSubtitle(scene: SceneItem, localFrame: number, fps: number = DEFAULT_FPS): string {
+  return getActiveSubtitleCue(scene, localFrame, fps).text;
 }

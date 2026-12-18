@@ -16,6 +16,7 @@ import {
   type VideoStoryboard,
   type VisualStyle,
 } from '../../shared/types';
+import { normalizeSubtitleDisplayText } from '../../shared/speechSubtitle';
 import { store } from '../store/db';
 import {
   buildTopicDossier,
@@ -369,8 +370,8 @@ ${factBlock}
 【铁律红线（违反即废稿）】
 1. 严禁套话与空泛口号：绝对禁止出现「${CLICHE_PHRASES.slice(0, 14).join('、')}」等万金油套话！
 2. 严禁拼凑无关题材：如果主题是芯片推理，就全程讲推理速度和算力部署，绝不要扯人形机器人或光伏发电！
-3. 严禁截断英文型号或数字单位（如 Token/s、950DT、DeepSeek-V4.1-Flash 必须完整准确）。
-4. 每镜 narration 控制在 20~38 个中文字（含英文型号/数字），口语化、有节奏感、一句推进一层信息，8 镜连读像一位真专家一气呵成讲透一件事。
+3. 严禁截断英文型号或数字单位（如 54.9%、Token/s、950DT、DeepSeek-V4.1-Flash 必须完整准确，数字与小数/百分号/中文单位间不加空格）。
+4. 每镜 narration 控制在 20~36 个中文字（含英文型号/数字），口播断句必须符合中文自然气口：每个逗号分句控制在 7~15 字，严禁 20 字以上无标点长句，更严禁在专有名词、固定词组或数字百分比（如 54.9%）内部断句，8 镜连读像一位真专家一气呵成讲透一件事。
 5. editorialKit 里的图表/节点/对比行/参数指标必须 100% 源自本选题真实事实，严禁使用通用模板词！
 6. 只输出合法 JSON，不要输出 Markdown 围栏或解释文字。
 ${revisionFeedback ? `\n【上一版质检未通过，请务必修正以下问题后重新输出】\n${revisionFeedback}\n` : ''}
@@ -2508,18 +2509,21 @@ function buildFactDrivenProgressiveStoryboard(
     },
   ];
 
-  const rawScenes: SceneItem[] = shotSpecs.map((s, idx) => ({
-    id: `shot-${idx + 1}`,
-    chapterTitle: s.chapterTitle,
-    narration: s.narration,
-    subtitleText: s.narration,
-    impactHeadline: s.impactHeadline,
-    dataHighlight: s.dataHighlight,
-    videoKeywords: pickShotKws(idx),
-    imagePrompt: `${dossier.cleanTopic} - ${s.chapterTitle}`,
-    cameraMotion: motions[idx % motions.length],
-    durationInSeconds: Math.max(3.6, Number((s.narration.length / 5.1).toFixed(2))),
-  }));
+  const rawScenes: SceneItem[] = shotSpecs.map((s, idx) => {
+    const cleanNarration = normalizeSubtitleDisplayText(s.narration);
+    return {
+      id: `shot-${idx + 1}`,
+      chapterTitle: s.chapterTitle,
+      narration: cleanNarration,
+      subtitleText: cleanNarration,
+      impactHeadline: s.impactHeadline,
+      dataHighlight: s.dataHighlight,
+      videoKeywords: pickShotKws(idx),
+      imagePrompt: `${dossier.cleanTopic} - ${s.chapterTitle}`,
+      cameraMotion: motions[idx % motions.length],
+      durationInSeconds: Math.max(3.6, Number((cleanNarration.length / 5.1).toFixed(2))),
+    };
+  });
 
   const choreographed = attachEditorialSpecs(
     applyCinemaTwistChoreography(rawScenes, dossier, batchNumber),
@@ -2692,13 +2696,19 @@ async function tryGenerateWithLlmProvider(params: {
 
       const data = parsed.data;
       const motions: CameraMotion[] = ['dolly-in', 'pan-right', 'pan-left', 'dolly-in', 'crane-up', 'dolly-out', 'dramatic-zoom', 'dolly-out'];
-      const rawScenes: SceneItem[] = data.scenes.map((s, idx) => ({
-        ...s,
-        id: `shot-${idx + 1}`,
-        imagePrompt: s.imagePrompt ?? `${s.videoKeywords.join(' ')} cinematic documentary shot`,
-        cameraMotion: s.cameraMotion ?? motions[idx % motions.length],
-        durationInSeconds: Math.max(3.4, Number((s.narration.length / 5.1).toFixed(2))),
-      }));
+      const rawScenes: SceneItem[] = data.scenes.map((s, idx) => {
+        const cleanNarration = normalizeSubtitleDisplayText(s.narration);
+        const cleanSubtitle = normalizeSubtitleDisplayText(s.subtitleText || s.narration);
+        return {
+          ...s,
+          id: `shot-${idx + 1}`,
+          narration: cleanNarration,
+          subtitleText: cleanSubtitle,
+          imagePrompt: s.imagePrompt ?? `${s.videoKeywords.join(' ')} cinematic documentary shot`,
+          cameraMotion: s.cameraMotion ?? motions[idx % motions.length],
+          durationInSeconds: Math.max(3.4, Number((cleanNarration.length / 5.1).toFixed(2))),
+        };
+      });
 
       const choreographed = attachEditorialSpecs(
         applyCinemaTwistChoreography(rawScenes, dossier, batchNumber, data.compareData),

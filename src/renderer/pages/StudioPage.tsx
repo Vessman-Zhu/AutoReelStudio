@@ -509,7 +509,13 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                   <textarea
                     rows={2}
                     value={scene.narration}
-                    onChange={(e) => updateScene(idx, { narration: e.target.value })}
+                    onChange={(e) =>
+                      updateScene(idx, {
+                        narration: e.target.value,
+                        subtitleText: e.target.value,
+                        wordTimings: undefined,
+                      })
+                    }
                     className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-200 focus:outline-none focus:border-amber-500"
                     placeholder="单句精炼口播（14~26字）"
                   />
