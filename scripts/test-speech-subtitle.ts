@@ -4,6 +4,7 @@ import {
   formatSubtitleIntoBalancedLines,
   normalizeSubtitleDisplayText,
   prepareTextForTts,
+  stripMediaEditorialNotes,
 } from '../src/shared/speechSubtitle';
 import { getActiveSubtitleCue } from '../src/remotion/utils/timing';
 import type { SceneItem } from '../src/shared/types';
@@ -143,6 +144,23 @@ function runTests() {
 
   console.log('\n=== 5. normalizeSubtitleDisplayText 校验 ===');
   assert.strictEqual(normalizeSubtitleDisplayText('占比达 54 . 9 % ，突破 1,321 Token/s'), '占比达54.9%，突破1,321 Token/s');
+
+  console.log('\n=== 6. 清除 IT之家注 / 媒体编注杂质测试 ===');
+  assert.strictEqual(
+    stripMediaEditorialNotes('往深一层拆解，IT之家注：该芯片采用最新工艺打造。'),
+    '往深一层拆解，该芯片采用最新工艺打造。'
+  );
+  assert.strictEqual(stripMediaEditorialNotes('往深一层拆解，IT之家注'), '往深一层拆解');
+  assert.strictEqual(
+    stripMediaEditorialNotes('该方案售价999美元（IT之家注：现汇率约合7120元人民币），面向企业级部署。'),
+    '该方案售价999美元，面向企业级部署。'
+  );
+  const cuesNoNote = buildCinemaSubtitles('往深一层拆解，IT之家注：单卡吞吐提升54.9%。', 4.0);
+  console.log('No media note cues:', cuesNoNote);
+  assert.ok(!cuesNoNote.some((c) => /IT之家注|编者注/i.test(c.text)), '字幕中绝不能出现 IT之家注');
+  const ttsNoNote = prepareTextForTts('往深一层拆解，IT之家注：单卡吞吐提升54.9%。');
+  console.log('No media note TTS:', ttsNoNote);
+  assert.ok(!/IT之家注/i.test(ttsNoNote), '口播中绝不能念出 IT之家注');
 
   console.log('\n✅ ALL SPEECH & SUBTITLE TESTS PASSED!');
 }

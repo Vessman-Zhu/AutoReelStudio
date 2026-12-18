@@ -263,27 +263,6 @@ export const EditorialHtmlScene: React.FC<EditorialHtmlSceneProps> = ({
             />
           )}
         </div>
-
-        {/* 底部权威数据注脚 */}
-        {spec.sourceNote && (
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              paddingTop: 12,
-              borderTop: '1px solid rgba(255,255,255,0.1)',
-              color: 'rgba(148, 163, 184, 0.78)',
-              fontSize: isVertical ? 19 : 17,
-              fontFamily: bodyFont,
-            }}
-          >
-            <span>{spec.sourceNote}</span>
-            <span style={{ color: theme.accent, fontFamily: 'Consolas, monospace', fontWeight: 700 }}>
-              1080P VECTOR EDITION
-            </span>
-          </div>
-        )}
       </div>
     </AbsoluteFill>
   );

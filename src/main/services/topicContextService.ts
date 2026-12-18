@@ -1,4 +1,5 @@
 import type { PillarId } from '../../shared/types';
+import { stripMediaEditorialNotes } from '../../shared/speechSubtitle';
 
 export interface MetricFact {
   value: string;
@@ -79,7 +80,7 @@ const NEWS_LEAD_NOISE_REGEX =
   /^(?:(?:IT之家|中新社|中新网|新华社|财联社|澎湃新闻|界面新闻|央视新闻|环球网|参考消息)[^\u4e00-\u9fa5]{0,4}[\u4e00-\u9fa5]{0,8}?\d{1,2}\s*月\s*\d{1,2}\s*日(?:电|消息|讯)[：:，,\s]*(?:\([^)]{1,18}\)\s*)?)/i;
 
 const NOISE_SENTENCE_REGEX =
-  /求观众老爷|给点三连|一键三连|点个关注|你们的支持就是我|点击下方|关注公众号|扫码领取|广告合作|免责声明|版权归属|未经授权|责任编辑|编辑[：:]|记者[：:]|本文来源|原标题[：:]|延伸阅读|相关阅读|点击查看|下载客户端|扣子搜|评论区留言|转发抽奖|打开APP/i;
+  /求观众老爷|给点三连|一键三连|点个关注|你们的支持就是我|点击下方|关注公众号|扫码领取|广告合作|广告声明|节省甄选时间|结果仅供参考|所有文章均包含本声明|用于传递更多信息|现汇率约合|免责声明|版权归属|未经授权|责任编辑|编辑[：:]|记者[：:]|本文来源|原标题[：:]|延伸阅读|相关阅读|点击查看|下载客户端|扣子搜|评论区留言|转发抽奖|打开APP|图源[：:]/i;
 
 /**
  * 边界安全的短标题生成：绝不把英文型号或数字单位从中间截断（如防止 `1321 Token/s` 被截成 `1321 Tok`）
@@ -216,7 +217,7 @@ export function detectFineSubDomain(topic: string, summary: string, pillar: Pill
 }
 
 function cleanTextFragment(raw: string): string {
-  return raw
+  const decoded = raw
     .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;/gi, ' ')
     .replace(/&amp;/gi, '&')
@@ -226,7 +227,9 @@ function cleanTextFragment(raw: string): string {
     .replace(/&lsquo;|&rsquo;/gi, "'")
     .replace(/&mdash;/gi, '—')
     .replace(NEWS_LEAD_NOISE_REGEX, '')
-    .replace(PUBLISHER_SUFFIX_REGEX, '')
+    .replace(PUBLISHER_SUFFIX_REGEX, '');
+
+  return stripMediaEditorialNotes(decoded)
     .replace(/\s+/g, ' ')
     .trim();
 }

@@ -16,7 +16,7 @@ import {
   type VideoStoryboard,
   type VisualStyle,
 } from '../../shared/types';
-import { normalizeSubtitleDisplayText } from '../../shared/speechSubtitle';
+import { normalizeSubtitleDisplayText, stripMediaEditorialNotes } from '../../shared/speechSubtitle';
 import { store } from '../store/db';
 import {
   buildTopicDossier,
@@ -483,8 +483,8 @@ interface EditorialTopicKit {
  * - 绝不在第一个短逗号处截成残句；若有效信息不足 14 字则返回空串交给上游兜底
  */
 function polishFactForNarration(raw: string, prefix: string, maxLen = 58): string {
-  let s = raw
-    .replace(/[（(][^）)]{1,24}[）)]/g, '')
+  let s = stripMediaEditorialNotes(raw)
+    .replace(/[（(][^）)]{1,40}[）)]/g, '')
     .replace(/\s+/g, ' ')
     .replace(
       /^(?:[\u4e00-\u9fa5A-Za-z0-9]{2,10}(?:官方|方面|团队)?(?:今日|日前|近日|最新)?(?:宣布|介绍|称|表示|透露|指出|强调|公布|发布称|统计显示)|数据显示|据悉|据介绍|报道称)[，,：:]\s*/i,

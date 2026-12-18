@@ -1,5 +1,9 @@
 import type { SceneItem, TwistEffectType, VideoFps, VideoStoryboard, WordTiming } from '../../shared/types';
-import { buildCinemaSubtitles, normalizeSubtitleDisplayText } from '../../shared/speechSubtitle';
+import {
+  buildCinemaSubtitles,
+  normalizeSubtitleDisplayText,
+  stripMediaEditorialNotes,
+} from '../../shared/speechSubtitle';
 
 // 默认 30fps（抖音/B站百万粉大 V 流畅黄金标准），并支持 60fps 极致丝滑高刷动态适配
 export const DEFAULT_FPS: VideoFps = 30;
@@ -90,10 +94,19 @@ function hasLegacyBrokenNumberSplit(timings: WordTiming[], sourceText: string): 
   return false;
 }
 
+function hasMediaEditorialNoteLeak(timings: WordTiming[]): boolean {
+  return timings.some((w) => stripMediaEditorialNotes(w.text) !== w.text.trim());
+}
+
 export function resolveSceneSubtitleTimings(scene: SceneItem): WordTiming[] {
   const sourceText = normalizeSubtitleDisplayText(scene.subtitleText || scene.narration || '');
   const existing = scene.wordTimings;
-  if (existing && existing.length > 0 && !hasLegacyBrokenNumberSplit(existing, sourceText)) {
+  if (
+    existing &&
+    existing.length > 0 &&
+    !hasLegacyBrokenNumberSplit(existing, sourceText) &&
+    !hasMediaEditorialNoteLeak(existing)
+  ) {
     return existing;
   }
   if (!sourceText) return [];

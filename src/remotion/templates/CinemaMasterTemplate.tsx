@@ -344,25 +344,6 @@ const MovingCinemaShot: React.FC<{
             >
               {renderVideoElement()}
             </div>
-
-            {/* 视窗下方极简电影注脚线 */}
-            <div
-              style={{
-                position: 'absolute',
-                top: 1112,
-                left: 56,
-                right: 56,
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                color: 'rgba(203,213,225,0.68)',
-                fontSize: 20,
-                fontFamily: 'Consolas, "Microsoft YaHei UI", monospace',
-              }}
-            >
-              <span>HD CINEMA ARCHIVE · {fps}FPS</span>
-              <span style={{ color: accent, fontWeight: 700 }}>0{sceneIndex + 1} / 08</span>
-            </div>
           </AbsoluteFill>
         ) : scene.videoUrl ? (
           /* 16:9 B站横屏全幅 2.39:1 超清实拍 */
