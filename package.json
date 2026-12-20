@@ -34,6 +34,7 @@
     "files": [
       "dist/**/*",
       "dist-electron/**/*",
+      "prompts/**/*",
       "src/remotion/**/*",
       "src/shared/**/*",
       "package.json",

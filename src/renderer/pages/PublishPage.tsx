@@ -132,16 +132,18 @@ export const PublishPage: React.FC<PublishPageProps> = ({
 
                 <div className="flex items-center gap-2 shrink-0">
                   <button
-                    onClick={() => onPublish(p.id, 'douyin', 'draft')}
-                    className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-xs flex items-center gap-1"
-                  >
-                    <Send size={12} /> 抖音存草稿
-                  </button>
-                  <button
                     onClick={() => onPublish(p.id, 'douyin', 'publish')}
-                    className="px-3 py-1.5 rounded-lg bg-rose-600/90 hover:bg-rose-500 text-white text-xs flex items-center gap-1"
+                    className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center gap-1"
+                    title="自动上传 9:16 成片并直接点击「发布」提交至抖音作品管理"
                   >
                     <Send size={12} /> 抖音直发
+                  </button>
+                  <button
+                    onClick={() => onPublish(p.id, 'douyin', 'draft')}
+                    className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs flex items-center gap-1"
+                    title="点击抖音网页端「暂存离开」（网页端仅保留单条本地暂存提示，不进手机草稿箱）"
+                  >
+                    <Send size={12} /> 抖音暂存
                   </button>
                   <button
                     onClick={() => onPublish(p.id, 'bilibili', 'draft')}

@@ -27,6 +27,8 @@ const api: AutoReelAPI = {
   getProjects: () => ipcRenderer.invoke('projects:list'),
   createDraftProject: (params) => ipcRenderer.invoke('projects:createDraft', params),
   renderProject: (projectId, storyboard) => ipcRenderer.invoke('projects:render', projectId, storyboard),
+  auditStoryboard: (storyboard) => ipcRenderer.invoke('projects:auditStoryboard', storyboard),
+  regenerateSceneVisual: (params) => ipcRenderer.invoke('projects:regenerateSceneVisual', params),
   cancelProduction: (projectId) => ipcRenderer.invoke('projects:cancel', projectId),
   deleteProject: (projectId) => ipcRenderer.invoke('projects:delete', projectId),
 

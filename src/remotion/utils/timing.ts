@@ -14,7 +14,7 @@ export function resolveStoryboardFps(storyboard?: VideoStoryboard): VideoFps {
 }
 
 export function getTransitionFrames(fps: number): number {
-  return Math.round(0.32 * fps); // ~10 frames @30fps, ~19 frames @60fps
+  return Math.round(0.22 * fps); // 0.22s 克制背景叠化，文字层严格硬切零重叠
 }
 
 export function getTwistIntroFrames(fps: number): number {
@@ -28,8 +28,11 @@ export const TWIST_INTRO_FRAMES = getTwistIntroFrames(DEFAULT_FPS);
 export interface SceneTimeline {
   scene: SceneItem;
   index: number;
-  startFrame: number;
-  durationFrames: number;
+  startFrame: number;        // 背景画面的起帧（可含 0.22s 柔和叠化）
+  durationFrames: number;    // 背景画面的总帧数
+  hardStartFrame: number;    // HUD/角标/字幕/人声的严格非重叠硬切起帧（彻底根治 01:20/01:28 双图层重影！）
+  hardDurationFrames: number;// HUD/角标/字幕的严格非重叠帧数
+  silenceFrames: number;     // 镜头开头的骤停留白帧数（silenceBeforeSec）
 }
 
 export function isMajorTwist(effect?: TwistEffectType): boolean {
@@ -47,27 +50,36 @@ export function computeTimeline(storyboard: VideoStoryboard): {
   totalDurationSeconds: number;
 } {
   const fps = resolveStoryboardFps(storyboard);
-  const introFrames = Math.round(1.8 * fps);
-  const firstShotStart = Math.round(0.55 * fps); // 0.55s 极速开声，拉满前 3 秒留存
-  const outroFrames = Math.round(1.7 * fps);
+  const introFrames = Math.round(1.5 * fps);
+  // 第 1 镜零黑屏直接进画面与开声，前 2 秒拉满钩子留存
+  const firstShotStart = 0;
+  const outroFrames = Math.round(1.4 * fps);
   const transitionFrames = getTransitionFrames(fps);
 
   let cursor = firstShotStart;
   const scenes: SceneTimeline[] = storyboard.scenes.map((scene, index) => {
-    const sec = Math.max(2.6, scene.durationInSeconds || 4.0);
-    const durationFrames = Math.round(sec * fps) + (index > 0 ? transitionFrames : 0);
-    const startFrame = index === 0 ? cursor : cursor - transitionFrames;
+    const silenceSec = Math.max(0, Math.min(1.2, scene.silenceBeforeSec ?? 0));
+    const silenceFrames = Math.round(silenceSec * fps);
+    const speechSec = Math.max(2.4, scene.durationInSeconds || 3.8);
+    const hardDurationFrames = Math.round(speechSec * fps) + silenceFrames;
+    const hardStartFrame = cursor;
+    // 仅背景画面层向前微延 transitionFrames 做柔和转场，HUD/文字层严格只存在于 [hardStartFrame, hardStartFrame + hardDurationFrames)
+    const startFrame = index === 0 ? hardStartFrame : Math.max(0, hardStartFrame - transitionFrames);
+    const durationFrames = hardDurationFrames + (index > 0 ? transitionFrames : 0);
     const item: SceneTimeline = {
       scene,
       index,
-      startFrame: Math.max(0, startFrame),
+      startFrame,
       durationFrames,
+      hardStartFrame,
+      hardDurationFrames,
+      silenceFrames,
     };
-    cursor = item.startFrame + durationFrames;
+    cursor = hardStartFrame + hardDurationFrames;
     return item;
   });
 
-  const totalFrames = Math.max(fps * 6, cursor + outroFrames - Math.round(0.15 * fps));
+  const totalFrames = Math.max(fps * 6, cursor + outroFrames);
   return {
     fps,
     introFrames,

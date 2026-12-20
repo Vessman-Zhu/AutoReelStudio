@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   PILLAR_REGISTRY,
   type CameraMotion,
+  type CinemaArtTheme,
   type CompareDataSpec,
   type EditorialSceneSpec,
   type EditorialVisualKind,
@@ -20,10 +21,24 @@ import { normalizeSubtitleDisplayText, stripMediaEditorialNotes } from '../../sh
 import { store } from '../store/db';
 import {
   buildTopicDossier,
+  hasRealQuantitativeMetric,
   makeSafeShortTitle,
+  stripLeadingTimestamp,
+  trimDanglingTruncatedClause,
   type FineSubDomain,
   type TopicDossier,
 } from './topicContextService';
+import {
+  craftMasterShotDirectives,
+  expandBeatsIntoCrispShots,
+  getBalancedCameraMotion,
+  refineLlmScenesPacingAndPrompts,
+} from './shotDirectorService';
+import {
+  generateDocumentaryStoryboardV5,
+  sanitizeAndUpgradeStoryboardToV5,
+} from './documentaryPipelineService';
+import { buildViralCreatorStoryboardV7 } from './viralScriptService';
 
 const CameraMotionSchema = z.enum([
   'dolly-in',
@@ -143,7 +158,7 @@ const StoryboardSchema = z.object({
     })
     .optional(),
   editorialKit: EditorialKitSchema,
-  scenes: z.array(SceneSchema).min(6).max(10),
+  scenes: z.array(SceneSchema).min(10).max(24),
 });
 
 /**
@@ -281,22 +296,81 @@ export function auditStoryboardQuality(
     }
   }
 
+  // 检查是否存在立场颠倒或前后矛盾（如批评日本掩盖历史/再军事化时错用“直面历史真相”夸赞句）
+  const contradictionGuards: Array<{ pattern: RegExp; reason: string }> = [
+    {
+      pattern: /像(?:日本|731|日方).{0,10}直面历史|日本.{0,6}直面历史真相|731.{0,10}直面历史/,
+      reason: '严重立场颠倒：出现美化日本或731直面历史真相的矛盾表述',
+    },
+    {
+      pattern: /烂尾.{0,30}转进了现实|造假.{0,30}转进了现实/,
+      reason: '前后矛盾：负面失效事件中出现正面落地夸赞',
+    },
+  ];
+  let contradictionPenalty = 0;
+  for (const cg of contradictionGuards) {
+    if (cg.pattern.test(fullNarration)) {
+      contradictionPenalty += 40;
+      warnings.push(cg.reason);
+    }
+  }
+
   const coverageRatio = scenes.length > 0 ? anchoredSceneCount / scenes.length : 0;
+  // 按叙事章节聚合计算主题锚点覆盖率（避免 16~24 镜快切剧本中的 4 秒承上启下衔接镜误伤相关度评分）
+  const chapterAnchorMap = new Map<string, boolean>();
+  for (const sc of scenes) {
+    const baseChapter = sc.chapterTitle
+      .replace(/^\d+\s*[·.]\s*/, '')
+      .replace(/\s*·\s*深化$/, '')
+      .trim() || sc.id;
+    const lower = sc.narration.toLowerCase();
+    const hit = anchorTerms.some((term) => lower.includes(term.toLowerCase()));
+    chapterAnchorMap.set(baseChapter, Boolean(chapterAnchorMap.get(baseChapter)) || hit);
+  }
+  const anchoredChapters = Array.from(chapterAnchorMap.values()).filter(Boolean).length;
+  const chapterCoverage =
+    chapterAnchorMap.size > 0 ? anchoredChapters / chapterAnchorMap.size : coverageRatio;
+  const effectiveCoverageScore = Math.max(coverageRatio * 105, chapterCoverage * 90);
   const topicRelevanceScore = Math.max(
     0,
-    Math.min(100, Math.round(coverageRatio * 92 + (dossier.primaryMetric && fullNarration.includes(dossier.primaryMetric.value) ? 8 : 4) - offTopicPenalty))
+    Math.min(
+      100,
+      Math.round(
+        effectiveCoverageScore +
+          (dossier.primaryMetric && fullNarration.includes(dossier.primaryMetric.value) ? 8 : 4) -
+          offTopicPenalty -
+          contradictionPenalty
+      )
+    )
   );
 
-  // 检查循序渐进结构：不同章节推进、镜头长度均衡、结尾有互动问题、无重复句
+  // 检查循序渐进结构：镜头数与时长匹配（每镜 4~9 秒，不拖沓）、无新闻电头孤句、结尾有互动问题、无重复句
   const lastText = scenes[scenes.length - 1]?.narration ?? '';
   const hasQuestionOutro = /[？?]/.test(lastText) || /评论区|聊聊|看法|觉得/.test(lastText);
   const distinctChapters = new Set(scenes.map((s) => s.chapterTitle.trim()).filter(Boolean)).size;
+  let datelineFragmentCount = 0;
+  let overlyLongShotCount = 0;
+  for (let i = 0; i < scenes.length; i++) {
+    const t = scenes[i].narration.trim();
+    if (/先看最核心的事实[：:]\s*\d{1,2}月\d{1,2}日(?:\d{1,2}[时点]\d{0,2}分?)?$/.test(t)) {
+      datelineFragmentCount++;
+      warnings.push(`镜头${i + 1}出现无意义时间戳残句`);
+    }
+    if (scenes[i].durationInSeconds > 12) {
+      overlyLongShotCount++;
+    }
+  }
   let progressionScore = 70;
-  if (scenes.length === 8) progressionScore += 10;
-  if (distinctChapters >= 3) progressionScore += 8;
+  if (scenes.length >= 12 && scenes.length <= 28) progressionScore += 10;
+  if (distinctChapters >= 6) progressionScore += 8;
   if (hasQuestionOutro) progressionScore += 7;
   if (duplicateCount === 0) progressionScore += 5;
-  progressionScore -= clicheCount * 8 + truncatedCount * 10 + duplicateCount * 15;
+  progressionScore -=
+    clicheCount * 8 +
+    truncatedCount * 10 +
+    duplicateCount * 15 +
+    datelineFragmentCount * 20 +
+    overlyLongShotCount * 4;
   progressionScore = Math.max(0, Math.min(100, progressionScore));
 
   return {
@@ -357,23 +431,25 @@ function buildProgressiveDirectorPrompt(
 ${factBlock}
 - ${batchAngle}
 
-【短视频爆款「8 镜循序渐进」强制结构（scenes 必须恰好 8 条，前后句强逻辑承接）】
-- 镜头1（破题钩子）：直接抛出本选题最核心的数据、主角或反差事实，3秒抓住注意力。
-- 镜头2（事实落地）：交代具体是谁、用什么配置/在什么地点/做了什么，落实核心事实。
-- 镜头3（背景痛点）：承接镜头2，点明在这件事之前行业/现实/历史卡在哪个具体瓶颈上。
-- 镜头4（原理/过程拆解①）：深入一层，讲清它具体是怎么做到的，或事件推进的关键转折。
-- 镜头5（数据/实证对比②）：结合真实指标或前后对比，把核心优势或反差讲透。
-- 镜头6（延伸影响③）：紧扣本主题，讲清这件事对下游行业、用户或历史脉络的直接改变（严禁突然扯到不相关的行业！）。
-- 镜头7（核心洞察）：提炼一句尖锐、具体、只适用于当前主题的本质判断。
-- 镜头8（回扣+互动）：一句话回扣开头的核心主角/数据，并用一个与本主题强相关的问题引导评论区讨论。
+【深度纪录片「16~18 镜精编快节奏」强制结构（scenes 必须输出 16~18 条，总时长 95~140 秒，单镜严格 4.5~7.5 秒切镜，彻底杜绝 15 秒不换画面！】
+按以下 10 大叙事章节展开，并将内容密集的章节自然拆分为 2 个承上启下的短镜（共 16~18 镜）：
+- 开篇破题（1~2镜）：5 秒内讲清“到底发生了什么重磅事件 + 核心数字/反差”。
+- 事件全景与悬念（2镜）：镜头A把时间地点人物与核心事件讲完整；镜头B抛出悬念反问自然引出下文。
+- 痛点反转（2镜）：承接上文悬念，讲透此前真实卡点或矛盾（必须紧扣本主题，严禁硬套无关行业痛点）。
+- 破局思路与落地细节（3~4镜）：逐镜拆解核心方案、关键架构/具体部署细节，每镜只聚焦 1 个画面意象。
+- 数据实锤与新旧对照（3镜）：先亮硬核指标/档案铁证，再用前后对比揭示被颠覆的旧规则。
+- 连锁反应与一句点透（2~3镜）：讲清上下游/地缘连锁影响，并在倒数第 2 镜用一句话彻底复盘全片唯一中心思想。
+- 回扣互动（1镜）：回扣开头核心主角与指标，抛出一个犀利的评论区讨论问题。
 
 【铁律红线（违反即废稿）】
+0. 唯一中心思想与立场锁定（最高铁律）：全片只能有【一个主题、一个明确的中心思想和一致立场】，所有镜头必须 100% 围绕同一个论点层层推进，严禁前后矛盾或主客体颠倒（例如揭露日本掩盖侵略历史或推进再军事化时，全片立场必须始终清醒批判，绝不可出现任何“日本直面历史真相”之类自相矛盾的错位表述）！
 1. 严禁套话与空泛口号：绝对禁止出现「${CLICHE_PHRASES.slice(0, 14).join('、')}」等万金油套话！
-2. 严禁拼凑无关题材：如果主题是芯片推理，就全程讲推理速度和算力部署，绝不要扯人形机器人或光伏发电！
+2. 严禁拼凑无关题材与新闻编注：绝对禁止出现“IT之家注”“编者按”或孤立发稿时间戳；严禁串题！
 3. 严禁截断英文型号或数字单位（如 54.9%、Token/s、950DT、DeepSeek-V4.1-Flash 必须完整准确，数字与小数/百分号/中文单位间不加空格）。
-4. 每镜 narration 控制在 20~36 个中文字（含英文型号/数字），口播断句必须符合中文自然气口：每个逗号分句控制在 7~15 字，严禁 20 字以上无标点长句，更严禁在专有名词、固定词组或数字百分比（如 54.9%）内部断句，8 镜连读像一位真专家一气呵成讲透一件事。
-5. editorialKit 里的图表/节点/对比行/参数指标必须 100% 源自本选题真实事实，严禁使用通用模板词！
-6. 只输出合法 JSON，不要输出 Markdown 围栏或解释文字。
+4. 单镜节奏铁律：每镜 narration 严格控制在 22~44 个中文字（约 4.5~7.5 秒换一次镜头！），口播断句符合中文自然气口，每个逗号分句 7~16 字，严禁 20 字以上无标点长句，且每一镜开头必须与上一镜形成清晰逻辑承接！
+5. 精挑细选的摄影级分镜提示词铁律：每镜的 imagePrompt 必须用英文写出摄影指导级画面描述（含：景别 Shot Scale + 与本镜口播 1对1 绑定的具体画面主体与动作 + 光影与色彩影调 + 镜头焦段与运镜 + 8K documentary realism），每镜的 videoKeywords 必须精准匹配该镜具体视觉意象（3~4 个英文高命中词），严禁敷衍复制标题！
+6. editorialKit 里的图表/节点/对比行/参数指标必须 100% 源自本选题真实事实，严禁使用通用模板词！
+7. 只输出合法 JSON，不要输出 Markdown 围栏或解释文字。
 ${revisionFeedback ? `\n【上一版质检未通过，请务必修正以下问题后重新输出】\n${revisionFeedback}\n` : ''}
 JSON 输出格式：
 {
@@ -482,8 +558,8 @@ interface EditorialTopicKit {
  * - 自动剥离「xx今日宣布，」「xx介绍，」「xx称，」等新闻发话套壳
  * - 绝不在第一个短逗号处截成残句；若有效信息不足 14 字则返回空串交给上游兜底
  */
-function polishFactForNarration(raw: string, prefix: string, maxLen = 58): string {
-  let s = stripMediaEditorialNotes(raw)
+function polishFactForNarration(raw: string, prefix: string, maxLen = 84): string {
+  let s = stripLeadingTimestamp(stripMediaEditorialNotes(raw))
     .replace(/[（(][^）)]{1,40}[）)]/g, '')
     .replace(/\s+/g, ' ')
     .replace(
@@ -496,9 +572,11 @@ function polishFactForNarration(raw: string, prefix: string, maxLen = 58): strin
     .replace(/[，,；;：:\s]+$/, '')
     .trim();
 
+  // 再次剥离残余时间戳开头，防止 "12月18日15时10分" 单独冒头
+  s = stripLeadingTimestamp(s);
   if (s.length < 14) return '';
 
-  // 偏长时按逗号组句，避免落在「在...中」「...时」等半截状语上
+  // 偏长时按逗号组句，避免落在「在...中」「...时」等半截状语或纯时间短语上
   if (prefix.length + s.length > maxLen) {
     const clauses = s
       .split(/[，,；;]/)
@@ -509,11 +587,11 @@ function polishFactForNarration(raw: string, prefix: string, maxLen = 58): strin
     for (let i = 0; i < clauses.length; i++) {
       const c = clauses[i];
       const next = picked ? `${picked}，${c}` : c;
-      const endsDangling = /(?:中|里|时|后|前|的|而|并|与|及|时期)$/.test(picked);
-      if (prefix.length + next.length <= maxLen || (endsDangling && prefix.length + next.length <= maxLen + 14)) {
+      const endsDangling = /(?:中|里|时|分|日|月|年|后|前|的|而|并|与|及|时期)$/.test(picked);
+      if (prefix.length + next.length <= maxLen || (endsDangling && prefix.length + next.length <= maxLen + 18)) {
         picked = next;
       } else if (!picked) {
-        picked = c.length <= maxLen - prefix.length + 10 ? c : makeSafeShortTitle(c, maxLen - prefix.length);
+        picked = c.length <= maxLen - prefix.length + 14 ? c : makeSafeShortTitle(c, maxLen - prefix.length);
         break;
       } else {
         break;
@@ -522,8 +600,11 @@ function polishFactForNarration(raw: string, prefix: string, maxLen = 58): strin
     s = picked;
   }
 
-  // 最终残句守卫：太短或以发话套壳/悬空介词结尾直接丢弃
-  if (s.length < 14 || /(?:宣布|介绍|表示|透露|指出|称|中|的|与|及)$/.test(s)) return '';
+  // 最终残句守卫：自动剥离末尾被截断的悬空尾巴（如 "，支撑"），若仍为残句则直接丢弃
+  s = trimDanglingTruncatedClause(s);
+  if (s.length < 14 || /^\d{1,2}月\d{1,2}日(?:\d{1,2}[时点]\d{0,2}分?)?$/.test(s)) {
+    return '';
+  }
 
   const endChar = /[。！？!?]$/.test(s) ? '' : '。';
   return `${prefix}${s}${endChar}`;
@@ -541,15 +622,20 @@ function buildProgressMilestonesFromDossier(
   scenes: SceneItem[],
   stepTitles: [string, string, string, string]
 ): NonNullable<EditorialSceneSpec['milestones']> {
-  const s1 = makeSafeShortTitle(scenes[0]?.narration ?? d.cleanTopic, 22);
-  const s3 = makeSafeShortTitle(scenes[2]?.narration ?? d.cleanSummary, 22);
-  const s4 = makeSafeShortTitle(scenes[3]?.narration ?? d.eventAction, 22);
-  const s6 = makeSafeShortTitle(scenes[5]?.narration ?? d.cleanTopic, 22);
+  const cleanLead = (txt: string) =>
+    txt.replace(/^(?:为什么这么说[？?]|原因其实很现实[：:]|为了彻底啃下这块硬骨头[，,]|顺着这个思路继续往下拆[，,]|而这种变化一旦形成规模[，,]|而这个口子一旦撕开[，,])/, '').trim();
+  const s1 = makeSafeShortTitle(cleanLead(scenes[0]?.narration ?? d.cleanTopic), 22);
+  const s3 = makeSafeShortTitle(cleanLead(scenes[2]?.narration ?? d.cleanSummary), 22);
+  const s4 = makeSafeShortTitle(cleanLead(scenes[3]?.narration ?? d.eventAction), 22);
+  const sEnd = makeSafeShortTitle(
+    cleanLead(scenes[Math.min(7, Math.max(0, scenes.length - 2))]?.narration ?? d.cleanTopic),
+    22
+  );
   return [
     { year: 'STEP 01', title: stepTitles[0], detail: s1 },
     { year: 'STEP 02', title: stepTitles[1], detail: s3 },
     { year: 'STEP 03', title: stepTitles[2], detail: s4 },
-    { year: 'STEP 04', title: stepTitles[3], detail: s6 },
+    { year: 'STEP 04', title: stepTitles[3], detail: sEnd },
   ];
 }
 
@@ -750,49 +836,161 @@ const SUBDOMAIN_BLUEPRINTS: Record<FineSubDomain, SubDomainBlueprint> = {
   },
 
   'green-grid-power': {
-    englishTitle: 'GREEN POWER & DIRECT GRID · ANALYSIS',
+    englishTitle: 'NEW POWER SYSTEM · DEEP BREAKDOWN',
     badge: '能源拆解',
-    tags: ['绿电直连', '新型电力系统', '新能源并网', '能源观察'],
-    painPoint: () =>
-      '过去风光发电面临一个老难题：发出来的电得先并入远距离主网外送，过网费高、线损大，还常遇通道拥堵。',
+    tags: ['新型电力系统', '清洁能源', '电网升级', '能源观察'],
+    painPoint: (d) => {
+      const full = `${d.cleanTopic} ${d.cleanSummary}`;
+      if (/绿电直连|新增负荷|并网型/.test(full)) {
+        return '过去风光发电面临一个老难题：发出来的电得先并入远距离主网外送，过网费高、线损大，还常遇通道拥堵。';
+      }
+      if (/核电|机组|水电|抽水蓄能|电站/.test(full)) {
+        return `过去大型清洁电源建设最难啃的骨头，在于既要保证超大规模稳定出力，又要兼顾严苛的安全标准与跨区域电网调峰。`;
+      }
+      if (/储能|电池|调峰|虚拟电厂/.test(full)) {
+        return '过去新能源装机越建越多，却一直被“发得多、存不下、并网难”卡住脖子，用电高峰和发电高峰总是错位。';
+      }
+      return `在新型电力系统升级之前，围绕${d.subject}这类大型能源工程一直卡在核心瓶颈上。如何同时兼顾稳定并网、降低输电损耗与控制成本，始终是行业最大难题。`;
+    },
     mechanism: (d) => {
-      const cap = d.primaryMetric?.value ?? '大基地级';
-      const place = d.places[0] ?? '当地园区';
-      return /绿电直连|新增负荷|并网型/.test(d.cleanTopic)
-        ? `所谓并网型绿电直连，就是让${place}这${cap}风光电源走专线直供新增工业负荷，同时保留主网柔性调峰兜底。`
-        : `${d.subject}通过源网荷储协同，把${place}的间歇性风光电力在本地高效消纳，再靠电网调度抹平出力波动。`;
+      const cap = d.primaryMetric?.value ?? '大规模';
+      const place = d.places[0] ?? '当地';
+      const full = `${d.cleanTopic} ${d.cleanSummary}`;
+      if (/绿电直连|新增负荷|并网型/.test(full)) {
+        return `所谓并网型绿电直连，就是让${place}这${cap}风光电源走专线直供新增工业负荷，同时保留主网柔性调峰兜底。`;
+      }
+      if (/核电|机组|水电|抽水蓄能/.test(full)) {
+        return `${d.subject}这次突破的核心，在于从核心装备自主制造到并网调度全链条打通，让${cap}级清洁电力稳稳送进大电网。`;
+      }
+      return `${d.subject}通过源网荷储深度协同，把${place}的清洁电力高效接入系统，并靠智能电网调度抹平出力波动。`;
     },
     evidenceContrast: (d) => {
-      const cap = d.primaryMetric?.value ?? '吉瓦级';
+      const cap = d.primaryMetric?.value ?? '高量级';
       const place = d.places.slice(0, 2).join('') || d.subject;
-      return `落到账本上很直观：${place}配置${cap}绿电后，不仅省下了长距输电损耗，还给高载能产业拿到了可溯源的物理绿电凭证。`;
+      const full = `${d.cleanTopic} ${d.cleanSummary}`;
+      if (/绿电直连|新增负荷|并网型/.test(full)) {
+        return `落到账本上很直观：${place}配置${cap}绿电后，不仅省下了长距输电损耗，还给高载能产业拿到了可溯源的物理绿电凭证。`;
+      }
+      return `落到实际效益上非常直观：${d.subject}交出的${cap}硬核规模，不仅大幅提升了清洁电力供给能力，更直接增强了电网顶峰保供的底气。`;
     },
     downstreamImpact: (d) => {
-      const place = d.places[0] ?? '当地';
-      return `这种模式一旦跑通，${place}就能用更低、更稳的绿电成本，把高耗能制造、绿氢和智算中心直接吸引到能源产地落地。`;
+      const place = d.places[0] ?? '区域';
+      const full = `${d.cleanTopic} ${d.cleanSummary}`;
+      if (/绿电直连|新增负荷|并网型/.test(full)) {
+        return `这种模式一旦跑通，${place}就能用更低、更稳的绿电成本，把高耗能制造、绿氢和智算中心直接吸引到能源产地落地。`;
+      }
+      return `项目落地带来的连锁效应同样明显：更稳定、更低碳的电力底座，将直接支撑${place}的先进制造、算力中心和产业绿色转型。`;
     },
-    coreInsight: (d) =>
-      `新能源下半场拼的早就不只是谁装机多，而是像${d.subject}这样，谁能先把“就地消纳+稳定并网”的商业闭环跑顺。`,
+    coreInsight: (d) => {
+      const full = `${d.cleanTopic} ${d.cleanSummary}`;
+      if (/绿电直连|新增负荷|并网型/.test(full)) {
+        return `新能源下半场拼的早就不只是谁装机多，而是像${d.subject}这样，谁能先把“就地消纳+稳定并网”的商业闭环跑顺。`;
+      }
+      return `能源竞争的本质从来不只是比谁喊口号响，而是像${d.subject}这样，把每一度稳定低碳的电力实打实变成工业与算力的底牌。`;
+    },
     closingQuestion: (d) => {
-      const place = d.places[0] ?? '能源基地';
+      const place = d.places[0] ?? '国内';
+      const full = `${d.cleanTopic} ${d.cleanSummary}`;
+      if (/绿电直连|新增负荷|并网型/.test(full)) {
+        return {
+          narration: `你看好${place}这种“绿电直连工业和算力负荷”的新玩法吗？它会不会改写工业布局？评论区聊聊。`,
+          outroTitle: `${makeShortLabel(d.shortTitle, 13)} · 就地消纳新范式`,
+          outroCta: '绿电直连园区和算力中心，会如何改写工业版图？',
+        };
+      }
       return {
-        narration: `你看好${place}这种“绿电直连工业和算力负荷”的新玩法吗？它会不会改写工业布局？评论区聊聊。`,
-        outroTitle: `${makeShortLabel(d.shortTitle, 13)} · 就地消纳新范式`,
-        outroCta: '绿电直连园区和算力中心，会如何改写工业版图？',
+        narration: `看完${d.subject}这次的能源突破，你觉得未来十年中国最关键的能源王牌会是风光储能、核电还是特高压电网？评论区聊聊。`,
+        outroTitle: `${makeShortLabel(d.shortTitle, 13)} · 能源底座跃升`,
+        outroCta: '未来十年，你最看好哪条清洁能源技术路线？',
       };
     },
-    compare: (d) => ({
-      beforeValue: '远距外送',
-      beforeLabel: '过网费高且易弃风弃光',
-      afterValue: d.primaryMetric?.value ?? '专线直连',
-      afterLabel: '就近直供+主网柔性兜底',
-      trend: 'up',
-    }),
+    compare: (d) => {
+      const full = `${d.cleanTopic} ${d.cleanSummary}`;
+      if (/绿电直连|新增负荷|并网型/.test(full)) {
+        return {
+          beforeValue: '远距外送',
+          beforeLabel: '过网费高且易弃风弃光',
+          afterValue: d.primaryMetric?.value ?? '专线直连',
+          afterLabel: '就近直供与主网柔性兜底',
+          trend: 'up',
+        };
+      }
+      if (/核电|机组|水电|抽水蓄能/.test(full)) {
+        return {
+          beforeValue: '传统化石煤电',
+          beforeLabel: '高碳排放与燃料波动压力',
+          afterValue: d.primaryMetric?.value ?? '稳定清洁基荷',
+          afterLabel: '自主安全技术与持续零碳送电',
+          trend: 'up',
+        };
+      }
+      return {
+        beforeValue: '传统粗放供电',
+        beforeLabel: '调峰吃紧且损耗偏高',
+        afterValue: d.primaryMetric?.value ?? '高效清洁并网',
+        afterLabel: '源网荷储协同稳压保供',
+        trend: 'up',
+      };
+    },
     editorialBuilder: (d, scenes) => {
       const place1 = d.places[0] || '能源基地';
       const place2 = d.places[1] || place1;
       const cap = d.primaryMetric?.value || '吉瓦级';
       const capNum = parseFloat(cap.replace(/[^0-9.]/g, '')) || 1000;
+      const full = `${d.cleanTopic} ${d.cleanSummary}`;
+      const isDirect = /绿电直连|新增负荷|并网型/.test(full);
+      const isNuclearOrHydro = /核电|机组|水电|抽水蓄能/.test(full);
+
+      if (!isDirect) {
+        return {
+          sourceNote: d.sourceLabel,
+          mapRoute: {
+            regionLabel: isNuclearOrHydro
+              ? `${makeShortLabel(d.subject, 12)} · ${cap} 清洁电力并网链路`
+              : `${makeShortLabel(d.subject, 12)} · ${cap} 能源转型链路`,
+            nodes: isNuclearOrHydro
+              ? [
+                  { name: `${makeShortLabel(d.subject, 8)}核心机组`, x: 18, y: 26, tag: '自主核心装备' },
+                  { name: '多重安全屏障', x: 44, y: 46, tag: '严苛安全标准' },
+                  { name: '首次并网送电', x: 68, y: 62, tag: `出力 ${cap}` },
+                  { name: '区域大电网主网', x: 82, y: 80, tag: '零碳基荷稳供' },
+                ]
+              : [
+                  { name: '风光水清洁电源', x: 18, y: 26, tag: `规模 ${cap}` },
+                  { name: '特高压与智能电网', x: 44, y: 46, tag: '跨区高效调配' },
+                  { name: '储能与柔性调峰', x: 68, y: 62, tag: '平滑出力波动' },
+                  { name: '绿色制造与算力', x: 82, y: 80, tag: '低碳能源底座' },
+                ],
+          },
+          bars: [
+            { label: '常规火电', value: 300, display: '高碳排放' },
+            { label: '小型电站', value: 520, display: '波动出力' },
+            { label: '常规机组', value: 780, display: '标准基荷' },
+            { label: '本次新机组', value: Math.max(960, Math.min(1400, capNum)), display: cap, highlight: true },
+          ],
+          milestones: buildProgressMilestonesFromDossier(d, scenes, [
+            '关键并网突破',
+            '安全与调峰难点',
+            '自主技术破局',
+            '零碳底座落地',
+          ]),
+          versus: {
+            leftTitle: '传统化石能源供电',
+            rightTitle: `${makeShortLabel(d.subject, 10)}新机组`,
+            rows: [
+              { metric: '年度减碳效益', left: '高煤耗与高碳排', right: `${cap} 稳定零碳电力` },
+              { metric: '核心技术掌控', left: '外部依赖度较高', right: '全链条自主知识产权' },
+              { metric: '电网顶峰保供', left: '受气候燃料波动大', right: '全天候稳定基荷输出' },
+            ],
+          },
+          specs: buildDynamicSpecs(d, [
+            { label: '核心清洁电力规模', value: cap, percent: 96 },
+            { label: '关键装备与安全体系', value: '全链条自主可控', percent: 95 },
+            { label: '电网零碳保供价值', value: '全天候稳定基荷', percent: 94 },
+          ]),
+        };
+      }
+
       return {
         sourceNote: d.sourceLabel,
         mapRoute: {
@@ -859,9 +1057,9 @@ const SUBDOMAIN_BLUEPRINTS: Record<FineSubDomain, SubDomainBlueprint> = {
     }),
     compare: (d) => ({
       beforeValue: '实验室样机',
-      beforeLabel: '成本高且只能跑固定脚本',
+      beforeLabel: '成本高、只能跑固定脚本',
       afterValue: d.primaryMetric?.value ?? '产线量产',
-      afterLabel: '端到端控制+供应链降本',
+      afterLabel: '端到端控制和供应链降本',
       trend: 'up',
     }),
     editorialBuilder: (d, scenes) => ({
@@ -1868,86 +2066,232 @@ const SUBDOMAIN_BLUEPRINTS: Record<FineSubDomain, SubDomainBlueprint> = {
   'east-asia-industry-society': {
     englishTitle: 'EAST ASIA OBSERVATION · REALITY REPORT',
     badge: '东亚观察',
-    tags: ['日韩观察', '产业与社会', '深度纪实', '清醒视角'],
-    painPoint: (d) =>
-      /731|历史|战争|展厅|公祭/.test(d.cleanTopic)
-        ? `为什么这类现场见证依然刺痛人心？因为至今仍有势力试图淡化甚至篡改侵略史实，唯有铁证和亲历者证言不容抹去。`
-        : `掀开东京、首尔的繁华街景就会看到，日韩社会正同时被产业转型放缓、阶层固化与人口结构老龄化三股力量夹击。`,
-    mechanism: (d) =>
-      /731|历史|战争|展厅|公祭/.test(d.cleanTopic)
-        ? `从陈列馆复原的历史铁证到跨国反战人士的直面反思，每一个细节都在提醒后人：历史记忆一旦松动，悲剧风险就会抬头。`
-        : `在${d.subject}背后，一边是财阀或老牌巨头路径依赖严重、创新魄力下降，另一边是物价汇率波动直接压向普通人生活。`,
+    tags: ['日韩观察', '地缘与历史', '深度纪实', '清醒视角'],
+    painPoint: (d) => {
+      const full = `${d.cleanTopic} ${d.cleanSummary}`;
+      if (/再军事化|专守防卫|防卫|军费|军事|军工|自卫队|安保|航母|导弹/.test(full)) {
+        return '为什么外界高度警惕这一动向？因为二战后日本宪法原本明确确立了“专守防卫”底线，可近些年相关限制正被一步步松绑架空。';
+      }
+      if (/731|历史|战争|展厅|公祭|侵略|篡改|否认|教科书|靖国|掩盖/.test(full)) {
+        return '为什么这类历史铁证至今仍让人无比警醒？因为战后几十年来，日本右翼势力一直在淡化、粉饰甚至系统性掩盖侵略史实，企图靠时间抹平罪责。';
+      }
+      return '掀开东京、首尔的繁华街景就会看到，日韩社会正同时被产业转型放缓、阶层固化与人口结构老龄化三股力量夹击。';
+    },
+    mechanism: (d) => {
+      const full = `${d.cleanTopic} ${d.cleanSummary}`;
+      if (/再军事化|专守防卫|防卫|军费|军事|军工|自卫队|安保|航母|导弹/.test(full)) {
+        return '从大幅拉高防卫预算、研发采购远程打击导弹，到将护卫舰实质改装为轻型航母，所谓“防卫”正悄然向具备进攻能力的军事松绑演变。';
+      }
+      if (/731|历史|战争|展厅|公祭|侵略|篡改|否认|教科书|靖国|掩盖/.test(full)) {
+        return '从修改教科书措辞、政客屡次参拜靖国神社，到极力淡化731部队等战争罪行，刻意回避与掩盖真相从来不是偶然失言，而是长期弱化侵略责任的叙事操作。';
+      }
+      return `在${d.subject}背后，一边是财阀或老牌巨头路径依赖严重、创新魄力下降，另一边是物价汇率波动直接压向普通人生活。`;
+    },
     evidenceContrast: (d) => {
       const m = d.primaryMetric;
-      return m
-        ? `「${m.value}」这组真实数字背后，折射出的不是短期波动，而是积累多年的深层结构矛盾。`
-        : `把光鲜宣传和真实一线反馈放在一起对照，过去被过度美化的滤镜正在一点点回归真实底色。`;
+      const full = `${d.cleanTopic} ${d.cleanSummary}`;
+      if (m) {
+        return `「${m.value}」这组真实数字背后，折射出的不是短期波动，而是积累多年的深层结构矛盾。`;
+      }
+      if (/再军事化|专守防卫|防卫|军费|军事|军工|自卫队|安保/.test(full)) {
+        return '把战后和平宪法的白纸黑字与如今连续攀升的防卫开支、远程武器部署摆在一起对照，日本政策转向的轨迹已经非常清晰。';
+      }
+      if (/731|历史|战争|展厅|公祭|侵略|篡改|否认|教科书|靖国|掩盖/.test(full)) {
+        return `把原始档案铁证、受害者证言和日本右翼轻描淡写的官方表态摆在一起对照，围绕${d.subject}谁在还原史实、谁在刻意掩盖罪责，一眼就能看清。`;
+      }
+      return '把光鲜宣传和真实一线反馈放在一起对照，过去被过度美化的滤镜正在一点点回归真实底色。';
     },
-    downstreamImpact: (d) =>
-      /731|历史|战争|展厅|公祭/.test(d.cleanTopic)
-        ? `铭记历史从来不是为了延续仇恨，而是让年轻一代看清真相，用清醒的姿态守住来之不易的和平底线。`
-        : `这种结构性压力正在持续外溢到青年就业、婚育意愿与出口竞争力上，短期内很难靠单一刺激政策彻底扭转。`,
-    coreInsight: (d) =>
-      /731|历史|战争|展厅|公祭/.test(d.cleanTopic)
-        ? `像${d.subject}这样直面历史真相的瞬间格外珍贵，它提醒我们：尊重事实、守住良知，是跨越国界最基本的底线。`
-        : `看透${d.subject}就会发现，任何经济体如果陷入路径依赖和阶层固化，曾经的先发红利都会迅速变成转型包袱。`,
-    closingQuestion: (d) =>
-      /731|历史|战争|展厅|公祭/.test(d.cleanTopic)
-        ? {
-            narration: `面对${d.subject}这样沉重却真实的历史画面，你觉得我们该如何把历史真相更扎实传递给下一代？评论区说说。`,
-            outroTitle: `${makeShortLabel(d.shortTitle, 13)} · 铭记真实历史`,
-            outroCta: '守住历史真相，你觉得最该做好哪一件事？',
-          }
-        : {
-            narration: `看完${d.subject}折射出的日韩现实，你觉得他们最大的死结是产业掉队、财阀固化还是人口老龄化？评论区聊聊。`,
-            outroTitle: `${makeShortLabel(d.subject, 12)} · 滤镜之外的真相`,
-            outroCta: '日韩当下最难解的结构困局，你认为是哪一个？',
+    downstreamImpact: (d) => {
+      const full = `${d.cleanTopic} ${d.cleanSummary}`;
+      if (/再军事化|专守防卫|防卫|军费|军事|军工|自卫队|安保|航母|导弹/.test(full)) {
+        return '这种军备松绑不仅会直接推高东北亚地区的安全焦虑与军备博弈风险，也会反过来透支日本自身的财政空间与和平发展红利。';
+      }
+      if (/731|历史|战争|展厅|公祭|侵略|篡改|否认|教科书|靖国|掩盖/.test(full)) {
+        return `一旦日本侵略记忆被刻意稀释甚至洗白，危险的军国主义思潮和对外冒进倾向就会借机抬头，直接动摇整个东亚地区的和平与互信。`;
+      }
+      return '这种结构性压力正在持续外溢到青年就业、婚育意愿与出口竞争力上，短期内很难靠单一刺激政策彻底扭转。';
+    },
+    coreInsight: (d) => {
+      const full = `${d.cleanTopic} ${d.cleanSummary}`;
+      if (/再军事化|专守防卫|防卫|军费|军事|军工|自卫队|安保|航母|导弹/.test(full)) {
+        return '历史反复证明，任何打着“防卫”旗号突破战后国际秩序底线的举动，最终都只会把地区拖入更危险的信任危机，唯有正视历史才能守住和平。';
+      }
+      if (/731|历史|战争|展厅|公祭|侵略|篡改|否认|教科书|靖国|掩盖/.test(full)) {
+        return `围绕${d.subject}这段沉重历史，最不能动摇的中心思想只有一句话：掩盖与美化抹不掉白纸黑字的罪证，唯有牢记真相、保持清醒警惕，才能防止历史悲剧重演。`;
+      }
+      return `看透${d.subject}就会发现，任何经济体如果陷入路径依赖和阶层固化，曾经的先发红利都会迅速变成转型包袱。`;
+    },
+    closingQuestion: (d) => {
+      const full = `${d.cleanTopic} ${d.cleanSummary}`;
+      if (/再军事化|专守防卫|防卫|军费|军事|军工|自卫队|安保|航母|导弹/.test(full)) {
+        return {
+          narration: '看着日本一步步突破“专守防卫”红线，你认为东亚各国最该警惕哪一步动向？评论区聊聊你的看法。',
+          outroTitle: `${makeShortLabel(d.shortTitle, 13)} · 守住战后和平底线`,
+          outroCta: '面对防卫政策持续松绑，你认为最值得警惕的是什么？',
+        };
+      }
+      if (/731|历史|战争|展厅|公祭|侵略|篡改|否认|教科书|靖国|掩盖/.test(full)) {
+        return {
+          narration: `面对日本右翼至今仍在不断上演的历史掩盖企图，你觉得我们最该用什么方式把${d.subject}的铁证和真相牢牢传给下一代？评论区说说。`,
+          outroTitle: `${makeShortLabel(d.shortTitle, 13)} · 铁证不容掩盖`,
+          outroCta: '面对掩盖历史的企图，如何把铁证与真相传给下一代？',
+        };
+      }
+      return {
+        narration: `看完${d.subject}折射出的日韩现实，你觉得他们最大的死结是产业掉队、财阀固化还是人口老龄化？评论区聊聊。`,
+        outroTitle: `${makeShortLabel(d.subject, 12)} · 滤镜之外的真相`,
+        outroCta: '日韩当下最难解的结构困局，你认为是哪一个？',
+      };
+    },
+    compare: (d) => {
+      const full = `${d.cleanTopic} ${d.cleanSummary}`;
+      if (/再军事化|专守防卫|防卫|军费|军事|军工|自卫队|安保/.test(full)) {
+        return {
+          beforeValue: '专守防卫',
+          beforeLabel: '战后宪法确立的防御底线',
+          afterValue: '进攻松绑',
+          afterLabel: '预算激增与远程打击扩张',
+          trend: 'down',
+        };
+      }
+      if (/731|历史|战争|展厅|公祭|侵略|篡改|否认|教科书|靖国|掩盖/.test(full)) {
+        return {
+          beforeValue: '铁证如山',
+          beforeLabel: '不容篡改的历史档案与证言',
+          afterValue: '刻意掩盖',
+          afterLabel: '淡化粉饰侵略责任的企图',
+          trend: 'down',
+        };
+      }
+      return {
+        beforeValue: '表面滤镜',
+        beforeLabel: '外界长期美化的刻板印象',
+        afterValue: d.primaryMetric?.value ?? '现实底色',
+        afterLabel: `${makeShortLabel(d.subject, 10)}真实一面`,
+        trend: 'down',
+      };
+    },
+    editorialBuilder: (d, scenes) => {
+      const full = `${d.cleanTopic} ${d.cleanSummary}`;
+      if (/再军事化|专守防卫|防卫|军费|军事|军工|自卫队|安保/.test(full)) {
+        return {
+          sourceNote: d.sourceLabel,
+          mapRoute: {
+            regionLabel: '日本“专守防卫”逐步松绑演进脉络',
+            nodes: [
+              { name: '战后和平宪法', x: 18, y: 26, tag: '确立专守防卫底线' },
+              { name: '防卫预算激增', x: 44, y: 45, tag: '突破传统开支上限' },
+              { name: '进攻装备扩张', x: 68, y: 62, tag: '远程导弹与准航母' },
+              { name: '地区安全承压', x: 82, y: 78, tag: '历史镜鉴不容忘却' },
+            ],
           },
-    compare: (d) => ({
-      beforeValue: '表面滤镜',
-      beforeLabel: '外界长期美化的刻板印象',
-      afterValue: d.primaryMetric?.value ?? '现实底色',
-      afterLabel: `${makeShortLabel(d.subject, 10)}真实一面`,
-      trend: 'down',
-    }),
-    editorialBuilder: (d, scenes) => ({
-      sourceNote: d.sourceLabel,
-      mapRoute: {
-        regionLabel: `${makeShortLabel(d.subject, 14)} · 深度现场脉络`,
-        nodes: [
-          { name: d.places[0] ?? '核心现场', x: 24, y: 32, tag: '事件焦点' },
-          { name: '深层结构成因', x: 48, y: 48, tag: '长期矛盾积累' },
-          { name: d.primaryMetric?.value ?? '真实数据印证', x: 70, y: 62, tag: '打破单一滤镜' },
-          { name: '现实镜鉴启示', x: 82, y: 78, tag: '客观清醒审视' },
+          bars: [
+            { label: '战后底线', value: 28, display: '专守防卫' },
+            { label: '解禁集体', value: 56, display: '政策松绑' },
+            { label: '军费攀升', value: 82, display: '预算创新高' },
+            { label: '进攻转型', value: 100, display: '突破红线', highlight: true },
+          ],
+          milestones: buildProgressMilestonesFromDossier(d, scenes, [
+            '再军事化动向',
+            '突破防御底线',
+            '进攻军备扩张',
+            '守住和平镜鉴',
+          ]),
+          versus: {
+            leftTitle: '战后“专守防卫”承诺',
+            rightTitle: '当下现实军事转向',
+            rows: [
+              { metric: '武力定位', left: '仅限本土被动防御', right: '发展远程反击与进攻能力' },
+              { metric: '军费约束', left: '严守和平开支红线', right: '防卫预算连年大幅攀升' },
+              { metric: '历史态度', left: '反省侵略守住和平', right: '不断试探突破战后秩序' },
+            ],
+          },
+          specs: buildDynamicSpecs(d, [
+            { label: '和平宪法约束架空程度', value: '持续加剧', percent: 91 },
+            { label: '远程打击与进攻能力倾向', value: '明显扩张', percent: 88 },
+            { label: '对东北亚安全互信冲击', value: '高度警惕', percent: 94 },
+          ]),
+        };
+      }
+      if (/731|历史|战争|展厅|公祭|侵略|篡改|否认|教科书|靖国|掩盖/.test(full)) {
+        return {
+          sourceNote: d.sourceLabel,
+          mapRoute: {
+            regionLabel: '历史铁证与反掩盖真相脉络',
+            nodes: [
+              { name: '原始档案铁证', x: 18, y: 28, tag: '白纸黑字不容否认' },
+              { name: '右翼掩盖企图', x: 45, y: 46, tag: '篡改淡化战争责任' },
+              { name: '真相持续揭露', x: 68, y: 62, tag: '证言与实证相互印证' },
+              { name: '守护和平底线', x: 82, y: 78, tag: '铭记历史防止重演' },
+            ],
+          },
+          bars: [
+            { label: '刻意淡化', value: 30, display: '回避责任' },
+            { label: '篡改叙事', value: 52, display: '粉饰史实' },
+            { label: '档案实证', value: 88, display: '铁证如山' },
+            { label: '历史公论', value: 100, display: '真相永存', highlight: true },
+          ],
+          milestones: buildProgressMilestonesFromDossier(d, scenes, [
+            '铁证再次引发警醒',
+            '长期掩盖史实手法',
+            '档案证言击穿谎言',
+            '铭记历史守住和平',
+          ]),
+          versus: {
+            leftTitle: '右翼掩盖与淡化叙事',
+            rightTitle: '历史档案与铁证真相',
+            rows: [
+              { metric: '史实态度', left: '回避侵略责任与罪证', right: '原始档案与证言铁证如山' },
+              { metric: '教育导向', left: '删改淡化侵略历史', right: '正视历史守住和平记忆' },
+              { metric: '现实后果', left: '助长军国主义冒进倾向', right: '以史为鉴筑牢地区和平' },
+            ],
+          },
+          specs: buildDynamicSpecs(d, [
+            { label: '历史罪证与档案完备度', value: '铁证如山', percent: 98 },
+            { label: '日方右翼回避掩盖倾向', value: '长期存在', percent: 90 },
+            { label: '以史为鉴守护和平必要性', value: '不可动摇', percent: 96 },
+          ]),
+        };
+      }
+      return {
+        sourceNote: d.sourceLabel,
+        mapRoute: {
+          regionLabel: `${makeShortLabel(d.subject, 14)} · 深度现场脉络`,
+          nodes: [
+            { name: d.places[0] ?? '核心现场', x: 24, y: 32, tag: '事件焦点' },
+            { name: '深层结构成因', x: 48, y: 48, tag: '长期矛盾积累' },
+            { name: d.primaryMetric?.value ?? '真实数据印证', x: 70, y: 62, tag: '打破单一滤镜' },
+            { name: '现实镜鉴启示', x: 82, y: 78, tag: '客观清醒审视' },
+          ],
+        },
+        bars: [
+          { label: '表层印象', value: 85, display: '滤镜光环' },
+          { label: '矛盾累积', value: 65, display: '隐患显现' },
+          { label: '核心变量', value: 48, display: d.primaryMetric?.value ?? '现实承压' },
+          { label: '深度本质', value: 92, display: '真相还原', highlight: true },
         ],
-      },
-      bars: [
-        { label: '表层印象', value: 85, display: '滤镜光环' },
-        { label: '矛盾累积', value: 65, display: '隐患显现' },
-        { label: '核心变量', value: 48, display: d.primaryMetric?.value ?? '现实承压' },
-        { label: '深度本质', value: 92, display: '真相还原', highlight: true },
-      ],
-      milestones: buildProgressMilestonesFromDossier(d, scenes, [
-        '焦点事件切入',
-        '深层矛盾揭示',
-        '事实证据拆解',
-        '清醒现实镜鉴',
-      ]),
-      versus: {
-        leftTitle: '常见刻板印象',
-        rightTitle: `${makeShortLabel(d.subject, 10)}真实剖面`,
-        rows: [
-          { metric: '信息视角', left: '停留在表层宣传光环', right: '回归具体现场与真实数据' },
-          { metric: '核心症结', left: '归因于偶然短期事件', right: '直指深层结构与历史脉络' },
-          { metric: '观察价值', left: '情绪化单边判断', right: '客观对比获得清醒镜鉴' },
-        ],
-      },
-      specs: buildDynamicSpecs(d, [
-        { label: '核心事实与现场依据', value: '有据可查', percent: 94 },
-        { label: '深层结构矛盾显性化', value: '高度凸显', percent: 89 },
-        { label: '对现实发展的镜鉴价值', value: '值得深思', percent: 92 },
-      ]),
-    }),
+        milestones: buildProgressMilestonesFromDossier(d, scenes, [
+          '焦点事件切入',
+          '深层矛盾揭示',
+          '事实证据拆解',
+          '清醒现实镜鉴',
+        ]),
+        versus: {
+          leftTitle: '常见刻板印象',
+          rightTitle: `${makeShortLabel(d.subject, 10)}真实剖面`,
+          rows: [
+            { metric: '信息视角', left: '停留在表层宣传光环', right: '回归具体现场与真实数据' },
+            { metric: '核心症结', left: '归因于偶然短期事件', right: '直指深层结构与历史脉络' },
+            { metric: '观察价值', left: '情绪化单边判断', right: '客观对比获得清醒镜鉴' },
+          ],
+        },
+        specs: buildDynamicSpecs(d, [
+          { label: '核心事实与现场依据', value: '有据可查', percent: 94 },
+          { label: '深层结构矛盾显性化', value: '高度凸显', percent: 89 },
+          { label: '对现实发展的镜鉴价值', value: '值得深思', percent: 92 },
+        ]),
+      };
+    },
   },
 
   'general-china-tech': {
@@ -2192,79 +2536,343 @@ function applyCinemaTwistChoreography(
       ? 'epic-gold'
       : 'cyber-surge';
 
-  const twistSets: Record<PillarId, [TwistEffectType, TwistEffectType, TwistEffectType]> = {
-    'west-insight': b % 2 === 0 ? ['glitch-rip', 'split-slam', 'shatter-reveal'] : ['shatter-reveal', 'glitch-rip', 'hyper-warp'],
-    'huaxia-history': b % 2 === 0 ? ['ink-bleed', 'golden-portal', 'shatter-reveal'] : ['golden-portal', 'ink-bleed', 'split-slam'],
-    'china-tech': b % 2 === 0 ? ['hologram-scan', 'hyper-warp', 'shatter-reveal'] : ['glitch-rip', 'split-slam', 'hyper-warp'],
+  const twistCycleByPillar: Record<PillarId, TwistEffectType[]> = {
+    'west-insight':
+      b % 2 === 0
+        ? ['glitch-rip', 'split-slam', 'hyper-warp', 'shatter-reveal', 'glitch-rip', 'golden-portal']
+        : ['shatter-reveal', 'glitch-rip', 'hyper-warp', 'split-slam', 'hologram-scan', 'shatter-reveal'],
+    'huaxia-history':
+      b % 2 === 0
+        ? ['ink-bleed', 'golden-portal', 'split-slam', 'shatter-reveal', 'ink-bleed', 'golden-portal']
+        : ['golden-portal', 'ink-bleed', 'shatter-reveal', 'golden-portal', 'split-slam', 'ink-bleed'],
+    'china-tech':
+      b % 2 === 0
+        ? ['hologram-scan', 'hyper-warp', 'split-slam', 'glitch-rip', 'golden-portal', 'shatter-reveal']
+        : ['glitch-rip', 'hyper-warp', 'hologram-scan', 'split-slam', 'shatter-reveal', 'golden-portal'],
   };
-  const [tw1, tw2, tw3] = twistSets[dossier.pillar];
+  const twistCycle = twistCycleByPillar[dossier.pillar];
+  const twistLabels = ['痛点反转', '深层破局', '硬核实锤', '规则改写', '格局震动', '一句点透'];
 
-  const defaultHeadlines = [
-    dossier.primaryMetric ? `${dossier.primaryMetric.value} 破题` : makeShortLabel(dossier.shortTitle, 10),
-    '',
-    '痛点与背景拆解',
-    '',
-    dossier.primaryMetric ? `${dossier.primaryMetric.value} 实证对比` : '核心数据对照',
-    '',
-    '本质判断与趋势',
-    '',
-  ];
+  const total = rawScenes.length;
+  // 按总镜头数按比例均匀布设 5~6 处高冲击视觉转折（每 3 镜左右出现一次大转折，绝不连续堆砌）
+  const twistRatios = total >= 15 ? [0.16, 0.34, 0.52, 0.68, 0.84] : [0.22, 0.5, 0.72, 0.85];
+  const twistSlotMap = new Map<number, number>();
+  twistRatios.forEach((ratio, order) => {
+    let idx = Math.max(2, Math.min(total - 2, Math.round(ratio * (total - 1))));
+    while (twistSlotMap.has(idx) || twistSlotMap.has(idx - 1)) {
+      idx++;
+    }
+    if (idx < total - 1) {
+      twistSlotMap.set(idx, order);
+    }
+  });
+  const compareIdx = Math.max(2, Math.min(total - 2, Math.round(0.52 * (total - 1))));
 
   return rawScenes.map((scene, idx) => {
     const cleanChapter = scene.chapterTitle.replace(/^\d+\s*[·.]\s*/, '').trim();
-    const fallbackHeadline = cleanChapter || defaultHeadlines[idx] || makeShortLabel(dossier.shortTitle, 10);
+    const fallbackHeadline = cleanChapter || makeShortLabel(dossier.shortTitle, 10);
+    const twistOrder = twistSlotMap.get(idx);
 
     if (idx === 0) {
       return {
         ...scene,
         twistEffect: scene.twistEffect ?? 'smooth-cut',
         moodShift: scene.moodShift ?? openingMood,
-        impactHeadline: scene.impactHeadline || defaultHeadlines[0],
+        impactHeadline:
+          scene.impactHeadline ||
+          (dossier.primaryMetric ? `${dossier.primaryMetric.value} 破题` : makeShortLabel(dossier.shortTitle, 10)),
       };
     }
-    if (idx === 2) {
+
+    if (twistOrder !== undefined) {
+      const isClimaxTwist = twistOrder >= twistRatios.length - 1 || idx === compareIdx;
       return {
         ...scene,
-        twistEffect: scene.twistEffect ?? tw1,
-        twistLabel: scene.twistLabel ?? '深入拆解',
+        twistEffect: scene.twistEffect ?? twistCycle[twistOrder % twistCycle.length],
+        twistLabel: scene.twistLabel ?? twistLabels[twistOrder % twistLabels.length],
         impactHeadline: scene.impactHeadline || fallbackHeadline,
-        moodShift: scene.moodShift ?? midMood,
-        beatDropSilence: scene.beatDropSilence ?? false,
+        moodShift: scene.moodShift ?? (isClimaxTwist ? 'climax-burn' : midMood),
+        beatDropSilence: scene.beatDropSilence ?? isClimaxTwist,
+        compareData: idx === compareIdx ? scene.compareData ?? compareData : scene.compareData,
       };
     }
-    if (idx === 4) {
-      return {
-        ...scene,
-        twistEffect: scene.twistEffect ?? tw2,
-        twistLabel: scene.twistLabel ?? '关键对比',
-        impactHeadline: scene.impactHeadline || fallbackHeadline,
-        moodShift: scene.moodShift ?? midMood,
-        beatDropSilence: scene.beatDropSilence ?? true,
-        compareData: scene.compareData ?? compareData,
-      };
-    }
-    if (idx === 6) {
-      return {
-        ...scene,
-        twistEffect: scene.twistEffect ?? tw3,
-        twistLabel: scene.twistLabel ?? '核心洞察',
-        impactHeadline: scene.impactHeadline || fallbackHeadline,
-        moodShift: scene.moodShift ?? 'climax-burn',
-        beatDropSilence: scene.beatDropSilence ?? true,
-      };
-    }
+
     return {
       ...scene,
       twistEffect: scene.twistEffect ?? 'smooth-cut',
-      moodShift: scene.moodShift ?? (idx >= 6 ? 'climax-burn' : idx >= 2 ? midMood : openingMood),
+      moodShift:
+        scene.moodShift ?? (idx >= compareIdx ? 'climax-burn' : idx >= 2 ? midMood : openingMood),
     };
   });
 }
 
+function resolveArtThemeForDossier(dossier: TopicDossier): CinemaArtTheme {
+  const full = `${dossier.cleanTopic} ${dossier.cleanSummary}`;
+  if (dossier.subDomain === 'green-grid-power' || dossier.subDomain === 'ev-battery-auto') {
+    return 'emerald-aurora-grid';
+  }
+  if (dossier.subDomain === 'aerospace-deepsea' || dossier.subDomain === 'quantum-fusion-science') {
+    return 'cobalt-orbital-violet';
+  }
+  if (
+    dossier.subDomain === 'ai-inference-model' ||
+    dossier.subDomain === 'chip-semiconductor' ||
+    dossier.subDomain === 'robotics-embodied'
+  ) {
+    return 'obsidian-cyber-cyan';
+  }
+  if (dossier.pillar === 'huaxia-history') {
+    return 'imperial-ink-gold';
+  }
+  if (
+    /再军事化|专守防卫|731|侵略|掩盖|军事|防卫|战争|靖国|制裁|霸权/.test(full) ||
+    dossier.subDomain === 'general-world'
+  ) {
+    return 'crimson-dossier-noir';
+  }
+  if (
+    dossier.subDomain === 'west-infra-project' ||
+    dossier.subDomain === 'west-finance-debt' ||
+    dossier.subDomain === 'west-industry-energy' ||
+    dossier.subDomain === 'rail-bridge-infra'
+  ) {
+    return 'amber-industrial-steel';
+  }
+  return dossier.pillar === 'west-insight' ? 'crimson-dossier-noir' : 'obsidian-cyber-cyan';
+}
+
+function resolveCinemaScenePlan(
+  dossier: TopicDossier
+): {
+  hybridByIdx: Record<number, EditorialVisualKind>;
+  pureOrder: EditorialVisualKind[];
+  stampText: string;
+} {
+  const full = `${dossier.cleanTopic} ${dossier.cleanSummary}`;
+
+  // 1. 芯片 / AI 大模型 / 机器人：全息立体硅晶光路 + 算力波形 + 巨幕数字 + 聚光灯金句
+  if (
+    dossier.subDomain === 'ai-inference-model' ||
+    dossier.subDomain === 'chip-semiconductor' ||
+    dossier.subDomain === 'robotics-embodied'
+  ) {
+    return {
+      hybridByIdx: {
+        2: 'story-quantum-hyperway',
+        3: 'story-craft-mechanism',
+        4: 'story-orbital-odyssey',
+        5: 'story-aurora-energy',
+        6: 'story-epic-storm',
+        7: 'story-changan-avenue',
+        8: 'story-climax-apotheosis',
+      },
+      pureOrder: [
+        'story-quantum-hyperway',
+        'story-craft-mechanism',
+        'story-orbital-odyssey',
+        'story-epic-storm',
+        'story-aurora-energy',
+        'story-changan-avenue',
+        'story-geopolitics-horizon',
+        'story-quantum-hyperway',
+        'story-climax-apotheosis',
+        'story-orbital-odyssey',
+      ],
+      stampText: '算力破壁',
+    };
+  }
+
+  // 2. 能源 / 核电 / 绿电 / 新能源车：极光电网、旋转风电、千里绿水青山与城市能量流光
+  if (dossier.subDomain === 'green-grid-power' || dossier.subDomain === 'ev-battery-auto') {
+    return {
+      hybridByIdx: {
+        2: 'story-aurora-energy',
+        3: 'story-emerald-mountains',
+        4: 'story-craft-mechanism',
+        5: 'story-quantum-hyperway',
+        6: 'story-epic-storm',
+        7: 'story-orbital-odyssey',
+        8: 'story-climax-apotheosis',
+      },
+      pureOrder: [
+        'story-aurora-energy',
+        'story-emerald-mountains',
+        'story-craft-mechanism',
+        'story-epic-storm',
+        'story-quantum-hyperway',
+        'story-orbital-odyssey',
+        'story-changan-avenue',
+        'story-aurora-energy',
+        'story-climax-apotheosis',
+        'story-emerald-mountains',
+      ],
+      stampText: '绿色跃升',
+    };
+  }
+
+  // 3. 航天 / 量子 / 核聚变 / 深海：弯曲蔚蓝地球火箭升空 + 量子神经隧道 + 浑天仪机械星轨
+  if (dossier.subDomain === 'aerospace-deepsea' || dossier.subDomain === 'quantum-fusion-science') {
+    return {
+      hybridByIdx: {
+        2: 'story-orbital-odyssey',
+        3: 'story-quantum-hyperway',
+        4: 'story-craft-mechanism',
+        5: 'story-silkroad-cosmos',
+        6: 'story-epic-storm',
+        7: 'story-aurora-energy',
+        8: 'story-climax-apotheosis',
+      },
+      pureOrder: [
+        'story-orbital-odyssey',
+        'story-quantum-hyperway',
+        'story-craft-mechanism',
+        'story-silkroad-cosmos',
+        'story-epic-storm',
+        'story-aurora-energy',
+        'story-orbital-odyssey',
+        'story-quantum-hyperway',
+        'story-climax-apotheosis',
+        'story-craft-mechanism',
+      ],
+      stampText: '星穹突破',
+    };
+  }
+
+  // 4. 华夏历史 / 盛唐长安 / 古建 / 丝路：7 大完全不同的绚丽故事电影动画世界（零暗黑 PPT 图表循环！）
+  if (dossier.pillar === 'huaxia-history') {
+    return {
+      hybridByIdx: {
+        1: 'story-palace-lanterns',
+        2: 'story-changan-avenue',
+        3: 'story-emerald-mountains',
+        4: 'story-craft-mechanism',
+        5: 'story-silkroad-cosmos',
+        6: 'story-epic-storm',
+        7: 'story-lantern-festival',
+        8: 'story-climax-apotheosis',
+      },
+      pureOrder: [
+        'story-palace-lanterns',
+        'story-changan-avenue',
+        'story-emerald-mountains',
+        'story-craft-mechanism',
+        'story-silkroad-cosmos',
+        'story-epic-storm',
+        'story-lantern-festival',
+        'story-palace-lanterns',
+        'story-climax-apotheosis',
+        'story-emerald-mountains',
+      ],
+      stampText: '华夏史鉴',
+    };
+  }
+
+  // 5. 地缘 / 军事 / 历史镜鉴 / 731 反掩盖：大洋态势探照灯 + 雷电战旗风云 + 跨洲光弧 + 城市夜雨
+  if (
+    /再军事化|专守防卫|731|侵略|掩盖|军事|防卫|战争|靖国|制裁|霸权/.test(full) ||
+    dossier.subDomain === 'general-world'
+  ) {
+    const stampText = /731|掩盖|侵略/.test(full) ? '铁证如山' : /再军事化|专守防卫|防卫/.test(full) ? '突破红线' : '高度警惕';
+    return {
+      hybridByIdx: {
+        2: 'story-geopolitics-horizon',
+        3: 'story-epic-storm',
+        4: 'story-craft-mechanism',
+        5: 'story-orbital-odyssey',
+        6: 'story-silkroad-cosmos',
+        7: 'story-quantum-hyperway',
+        8: 'story-climax-apotheosis',
+      },
+      pureOrder: [
+        'story-geopolitics-horizon',
+        'story-epic-storm',
+        'story-craft-mechanism',
+        'story-orbital-odyssey',
+        'story-silkroad-cosmos',
+        'story-geopolitics-horizon',
+        'story-epic-storm',
+        'story-quantum-hyperway',
+        'story-climax-apotheosis',
+        'story-geopolitics-horizon',
+      ],
+      stampText,
+    };
+  }
+
+  // 6. 欧美基建 / 金融债务 / 制造外迁 / 通用科技：多彩故事剧场轮播 + 高潮极光星幕
+  return {
+    hybridByIdx: {
+      2: 'story-geopolitics-horizon',
+      3: 'story-epic-storm',
+      4: 'story-craft-mechanism',
+      5: 'story-changan-avenue',
+      6: 'story-aurora-energy',
+      7: 'story-orbital-odyssey',
+      8: 'story-climax-apotheosis',
+    },
+    pureOrder: [
+      'story-geopolitics-horizon',
+      'story-epic-storm',
+      'story-craft-mechanism',
+      'story-changan-avenue',
+      'story-aurora-energy',
+      'story-orbital-odyssey',
+      'story-quantum-hyperway',
+      'story-epic-storm',
+      'story-climax-apotheosis',
+      'story-geopolitics-horizon',
+    ],
+    stampText: dossier.pillar === 'west-insight' ? '现实警钟' : '硬核突围',
+  };
+}
+
 /**
- * 为 8 镜头注入与当前主题 100% 同步的全屏 HTML 视觉配置
- * 优先使用 LLM 生成的专属 editorialKit，缺失字段由 TopicDossier 动态生成（绝不退回无关通用模板）
+ * 为 8~12 镜头注入与当前主题 100% 同步的定制电影级 HTML/SVG 视觉奇观配置
+ * 彻底告别千篇一律的 PPT 表格/柱状图，每个题材按专属艺术配色与动态视觉世界编排！
  */
+function extractScenarioCardsFromDossier(dossier: TopicDossier): Array<{ title: string; detail: string; tag?: string }> {
+  const combined = `${dossier.cleanTopic} ${dossier.cleanSummary} ${dossier.factSentences.join(' ')}`;
+  const scenarioMatch = combined.match(/面向([^。！？；]+?)(?:等(?:真实)?(?:产业|应用|落地)?场景|领域)/);
+  if (scenarioMatch?.[1]) {
+    const items = scenarioMatch[1]
+      .split(/[、，,和及]/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 2 && s.length <= 10)
+      .slice(0, 4);
+    if (items.length >= 2) {
+      const tagMap = ['CORE', 'SCALE', 'FIELD', 'R&D'];
+      return items.map((title, i) => ({
+        title,
+        detail:
+          /制造|工厂|产线/.test(title)
+            ? '连续稳定装配与搬运'
+            : /物流|仓储/.test(title)
+            ? '高频分拣与跨区转运'
+            : /电力|运检|能源/.test(title)
+            ? '高危巡检与精准作业'
+            : /科研|实验/.test(title)
+            ? '开放接口与算法验证'
+            : '常态化真实工位落地',
+        tag: tagMap[i % tagMap.length],
+      }));
+    }
+  }
+  if (dossier.subDomain === 'robotics-embodied') {
+    return [
+      { title: '工业制造', detail: '连续稳定装配与搬运', tag: 'CORE' },
+      { title: '物流仓储', detail: '高频分拣与跨区转运', tag: 'SCALE' },
+      { title: '电力运检', detail: '高危巡检与精准作业', tag: 'FIELD' },
+      { title: '科研实验', detail: '开放接口与算法验证', tag: 'R&D' },
+    ];
+  }
+  return [
+    { title: '核心产线', detail: '替代高强度重复劳动', tag: '01' },
+    { title: '规模部署', detail: '显著降低综合部署成本', tag: '02' },
+    { title: '复杂工况', detail: '高可靠长周期稳定运行', tag: '03' },
+    { title: '生态开放', detail: '加速上下游协同落地', tag: '04' },
+  ];
+}
+
 function attachEditorialSpecs(
   scenes: SceneItem[],
   dossier: TopicDossier,
@@ -2273,6 +2881,10 @@ function attachEditorialSpecs(
 ): SceneItem[] {
   const bp = getSubDomainBlueprint(dossier.subDomain);
   const dynamicKit = bp.editorialBuilder(dossier, scenes);
+  const cmp = bp.compare(dossier);
+  const artTheme = resolveArtThemeForDossier(dossier);
+  const isModernTech = dossier.pillar === 'china-tech' || dossier.pillar === 'west-insight';
+  const total = scenes.length;
 
   const kit: EditorialTopicKit = {
     sourceNote: llmKit?.sourceNote || dynamicKit.sourceNote,
@@ -2283,73 +2895,194 @@ function attachEditorialSpecs(
     specs: llmKit?.specs ?? dynamicKit.specs,
   };
 
-  const pureKindOrder: EditorialVisualKind[] = [
-    'editorial-hook',
-    'editorial-blueprint',
-    'editorial-map',
-    'editorial-timeline',
-    'editorial-chart',
-    'editorial-versus',
-    'editorial-blueprint',
-    'editorial-hook',
+  // 为现代科技/国际观察定制 6 大高颜值且互不重复的动态视觉角色
+  const techKindRotation: EditorialVisualKind[] = [
+    'tech-kpi-cards',
+    'tech-pipeline-flow',
+    'tech-scenario-grid',
+    'tech-versus-split',
+  ];
+  const historyKindRotation: EditorialVisualKind[] = [
+    'doc-scale-compare',
+    'doc-mechanism-blueprint',
+    'doc-nautical-map',
   ];
 
-  const hybridHtmlIndices = new Set([2, 4, 6]);
-  const hybridKindByIdx: Record<number, EditorialVisualKind> = {
-    2: 'editorial-map',
-    4: dossier.pillar === 'huaxia-history' ? 'editorial-versus' : 'editorial-chart',
-    6: dossier.pillar === 'china-tech' ? 'editorial-blueprint' : 'editorial-timeline',
-  };
+  // 精准挑选 4~5 个最适合做信息图/奇观卡的关键镜，其余全部留给真图/实拍视频交替呈现！
+  const metricIdx = scenes.findIndex(
+    (s, i) => i > 0 && (/来看硬指标|核心参数/.test(s.narration) || Boolean(s.dataHighlight))
+  );
+  const scenarioIdx = (() => {
+    const best = scenes.findIndex(
+      (s, i) => i > 0 && i !== metricIdx && /面向|场景|仓储|电力|物流|科研/.test(s.narration)
+    );
+    return best >= 0
+      ? best
+      : scenes.findIndex((s, i) => i > 0 && i !== metricIdx && /工厂|产线|工位/.test(s.narration));
+  })();
+  const versusIdx = scenes.findIndex(
+    (s, i) => i > 0 && i !== metricIdx && i !== scenarioIdx && /过去|旧|对比|传统|样机/.test(s.narration)
+  );
+  const flowIdx = scenes.findIndex(
+    (s, i) =>
+      i > 0 &&
+      i !== metricIdx &&
+      i !== scenarioIdx &&
+      i !== versusIdx &&
+      /工具链|标定|控制|感知|架构|减速器|灵巧手|机制|闭环|步骤/.test(s.narration)
+  );
+  const climaxIdx = Math.max(1, total - 2);
+
+  const assignedKindByIdx = new Map<number, EditorialVisualKind>();
+  if (isModernTech) {
+    if (metricIdx > 0) assignedKindByIdx.set(metricIdx, 'tech-kpi-cards');
+    if (flowIdx > 0 && flowIdx !== climaxIdx) assignedKindByIdx.set(flowIdx, 'tech-pipeline-flow');
+    if (scenarioIdx > 0 && scenarioIdx !== climaxIdx) assignedKindByIdx.set(scenarioIdx, 'tech-scenario-grid');
+    if (versusIdx > 0 && versusIdx !== climaxIdx) assignedKindByIdx.set(versusIdx, 'tech-versus-split');
+    assignedKindByIdx.set(climaxIdx, 'tech-verdict-spotlight');
+    // 若纯 HTML 模式，则补齐其余镜头并保证相邻不重复
+    if (productionMode === 'pure-html-motion') {
+      let rot = 0;
+      let prev: EditorialVisualKind | null = null;
+      for (let i = 0; i < total; i++) {
+        if (i === 0) {
+          assignedKindByIdx.set(i, 'tech-hook-banner');
+          prev = 'tech-hook-banner';
+          continue;
+        }
+        const existing = assignedKindByIdx.get(i);
+        if (existing && existing !== prev) {
+          prev = existing;
+          continue;
+        }
+        let next = techKindRotation[rot % techKindRotation.length];
+        if (next === prev) next = techKindRotation[(rot + 1) % techKindRotation.length];
+        rot++;
+        assignedKindByIdx.set(i, next);
+        prev = next;
+      }
+    }
+  } else {
+    // 历史赛道：克制分布 3 个纪实图解镜
+    if (metricIdx > 0) assignedKindByIdx.set(metricIdx, 'doc-scale-compare');
+    if (flowIdx > 0) assignedKindByIdx.set(flowIdx, 'doc-mechanism-blueprint');
+    if (scenarioIdx > 0 && scenarioIdx !== metricIdx) assignedKindByIdx.set(scenarioIdx, 'doc-nautical-map');
+    if (productionMode === 'pure-html-motion') {
+      let rot = 0;
+      for (let i = 0; i < total; i++) {
+        if (!assignedKindByIdx.has(i)) {
+          assignedKindByIdx.set(i, historyKindRotation[rot % historyKindRotation.length]);
+          rot++;
+        }
+      }
+    }
+  }
+
+  const scenarioCards = extractScenarioCardsFromDossier(dossier);
+  const flowNodes = (kit.mapRoute?.nodes ?? []).map((n, i) => ({
+    step: `0${i + 1}`,
+    title: n.name,
+    detail: n.tag || '关键技术环节',
+  }));
+  const kpiCards =
+    dossier.metrics.length > 0
+      ? dossier.metrics.slice(0, 3).map((m, i) => ({
+          label: m.label || `核心指标 ${i + 1}`,
+          value: m.value,
+          percent: i === 0 ? 96 : i === 1 ? 89 : 93,
+        }))
+      : kit.specs ?? [];
+
+  const calloutPool = [
+    ...dossier.entities.slice(0, 3),
+    ...dossier.places.slice(0, 2),
+    ...bp.tags.slice(0, 3),
+  ]
+    .map((t) => makeSafeShortTitle(t, 10))
+    .filter((v, i, arr) => v.length >= 2 && arr.indexOf(v) === i);
+
+  const kindSpecData = (k: EditorialVisualKind) => ({
+    ...(k === 'doc-nautical-map' ? { mapRoute: kit.mapRoute } : {}),
+    ...(k === 'doc-scale-compare' ? { bars: kit.bars } : {}),
+    ...(k === 'tech-kpi-cards' || k === 'doc-mechanism-blueprint' ? { specs: kpiCards } : {}),
+    ...(k === 'tech-versus-split' ? { versus: kit.versus } : {}),
+    ...(k === 'tech-scenario-grid' ? { scenarios: scenarioCards } : {}),
+    ...(k === 'tech-pipeline-flow' ? { flowNodes } : {}),
+  });
 
   return scenes.map((scene, idx) => {
-    const useHtml = productionMode === 'pure-html-motion' || hybridHtmlIndices.has(idx);
-    const kind: EditorialVisualKind = useHtml
-      ? productionMode === 'pure-html-motion'
-        ? pureKindOrder[idx % pureKindOrder.length]
-        : hybridKindByIdx[idx] ?? 'editorial-chart'
-      : 'real-footage';
+    const kind: EditorialVisualKind = assignedKindByIdx.get(idx) ?? 'real-footage';
+    const isHtml = kind !== 'real-footage';
 
-    const kickerMap: Record<EditorialVisualKind, string> = {
-      'real-footage': scene.chapterTitle || bp.badge,
-      'editorial-hook': idx === 0 ? `${bp.badge} · 核心破题` : `${bp.badge} · 结语互动`,
-      'editorial-map': '脉络推演 · 关键节点',
-      'editorial-chart': '核心数据 · 量化拆解',
-      'editorial-timeline': '循序渐进 · 演进脉络',
-      'editorial-versus': '前后对照 · 核心差异',
-      'editorial-blueprint':
-        dossier.pillar === 'huaxia-history'
-          ? '史料档案 · 核心要素'
-          : dossier.pillar === 'china-tech'
-          ? '核心参数 · 方案拆解'
-          : '深度档案 · 结构要素',
-    };
-
+    // 关键修复：即使当前镜标记为 real-footage，也预置对应的 tech-* 数据字段，以便在无实拍兜底时直接渲染满血信息图（绝不出现空卡片！）
     const editorialSpec: EditorialSceneSpec = {
       kind,
-      kicker: kickerMap[kind],
-      headline: scene.impactHeadline || scene.chapterTitle || dossier.shortTitle,
+      kicker:
+        kind === 'tech-kpi-cards'
+          ? '核心参数实测'
+          : kind === 'tech-versus-split'
+          ? '新旧方案对照'
+          : kind === 'tech-pipeline-flow'
+          ? '技术架构链路'
+          : kind === 'tech-scenario-grid'
+          ? '四大落地场景'
+          : kind === 'tech-verdict-spotlight'
+          ? '核心判断'
+          : kind === 'tech-hook-banner'
+          ? bp.badge
+          : scene.displayBadge || bp.badge,
+      headline:
+        kind === 'tech-verdict-spotlight'
+          ? makeSafeShortTitle(scene.narration, 26)
+          : scene.impactHeadline || dossier.shortTitle,
       subline: scene.dataHighlight
         ? `${scene.dataHighlight.value} · ${scene.dataHighlight.label}`
-        : makeSafeShortTitle(scene.narration, 28),
+        : makeSafeShortTitle(scene.narration, 26),
       sourceNote: kit.sourceNote,
-      mapRoute: kit.mapRoute,
-      bars: kit.bars,
-      milestones: kit.milestones,
-      versus: kit.versus,
-      specs: kit.specs,
+      cinemaMeta: {
+        artTheme,
+        heroMetric: scene.dataHighlight?.value || dossier.primaryMetric?.value,
+        heroLabel: scene.dataHighlight?.label || dossier.primaryMetric?.label || dossier.subject,
+        calloutTags: calloutPool.slice(0, 3),
+        stampText: bp.badge,
+        quoteText: scene.narration,
+        leftTag: cmp.beforeValue,
+        rightTag: cmp.afterValue,
+        variantSeed: idx,
+      },
+      ...(isHtml
+        ? kindSpecData(kind)
+        : isModernTech
+        ? { specs: kpiCards, versus: kit.versus, scenarios: scenarioCards, flowNodes }
+        : { bars: kit.bars, mapRoute: kit.mapRoute, specs: kpiCards }),
     };
 
     return {
       ...scene,
       editorialSpec,
-      mediaType: kind === 'real-footage' ? scene.mediaType : 'html',
+      mediaType: isHtml ? 'html' : scene.mediaType ?? 'video',
     };
   });
 }
 
 /**
- * 零 API Key 事实驱动「8 镜循序渐进」剧本引擎：
- * 彻底告别空洞口号模板，逐镜紧扣 TopicDossier 真实实体、指标、摘要与原文事实句递进展开！
+ * 构建完整且绝不硬截断的短封面标题（如「北京人形发布最新款轮式人形机器人天轶3.0」→「北京人形发布天轶3.0」）
+ */
+function buildCleanCoverTitle(dossier: TopicDossier): string {
+  const clean = dossier.cleanTopic.replace(/[？！?!。…]+$/g, '').trim();
+  if (clean.length <= 14) return clean;
+  // 若识别到中文+数字型号（如 天轶 3.0），优先组合「主语 + 发布/推出 + 型号」
+  const productModel = dossier.entities.find((e) => /\d/.test(e) && /[\u4e00-\u9fa5A-Za-z]/.test(e) && !/kg|mm|cm|ms|MW|GW/i.test(e));
+  const verbMatch = clean.match(/(发布|推出|宣布|上线|开源|量产|交付|亮相|建成|突破|刷新)/);
+  if (productModel && dossier.subject && dossier.subject.length <= 8 && verbMatch?.[1]) {
+    const compact = `${dossier.subject}${verbMatch[1]}${productModel.replace(/\s+/g, '')}`;
+    if (compact.length >= 6 && compact.length <= 16) return compact;
+  }
+  return makeSafeShortTitle(clean, 14);
+}
+
+/**
+ * v6.0 零 API Key 高完播事实精编引擎（科技 45~60s / 历史 55~72s，10~13 镜，零废话、零注水）
  */
 function buildFactDrivenProgressiveStoryboard(
   dossier: TopicDossier,
@@ -2364,153 +3097,209 @@ function buildFactDrivenProgressiveStoryboard(
   const bp = getSubDomainBlueprint(dossier.subDomain);
   const bIdx = Math.max(0, batchNumber - 1);
 
-  const facts = dossier.factSentences;
   const m0 = dossier.metrics[0];
   const m1 = dossier.metrics[1];
+  const m2 = dossier.metrics[2];
+  const productModel = dossier.entities.find(
+    (e) => /\d/.test(e) && /[\u4e00-\u9fa5A-Za-z]/.test(e) && !/kg|mm|cm|ms|MW|GW|km/i.test(e)
+  );
+  const displayProduct = productModel ? productModel.replace(/\s+/g, '') : dossier.subject;
+  const isTechFast = dossier.pillar === 'china-tech' || dossier.pillar === 'west-insight';
 
-  // Shot 1：强钩子破题（按赛道情绪精准发问，绝不重复数字、绝不截断英文词或地名）
-  const hookTopic =
-    dossier.cleanTopic.length <= 32
-      ? dossier.cleanTopic.replace(/[？！?!。]+$/g, '')
-      : makeSafeShortTitle(dossier.cleanTopic, 26);
+  // 从原文事实句中精炼去噪（剔除新闻电头与 IT之家查询获悉 等杂质），按短句粒度拆解
+  const polishedFacts = dossier.factSentences
+    .map((f) => polishFactForNarration(f, '', 90))
+    .map((f) => f.replace(/^[，,：:；;。\s]+/, '').trim())
+    .filter((f) => f.length >= 12);
 
-  const hookEndingByPillar: Record<PillarId, [string, string]> = {
-    'china-tech': ['到底突破在哪些关键细节？', '凭什么跑出这样的硬核表现？'],
-    'huaxia-history': ['背后究竟藏着怎样一段鲜为人知的脉络？', '古人到底是怎么做到的？'],
-    'west-insight': ['到底是怎么一步步卡成今天这样的？', '背后真正的结构症结在哪里？'],
-  };
-  const hookSuffix = hookEndingByPillar[dossier.pillar][bIdx % 2];
-  const topicAlreadyHasMetric = Boolean(m0 && hookTopic.toLowerCase().includes(m0.value.toLowerCase()));
-
-  let shot1Text = '';
-  const hasSubjectInHook = hookTopic.includes(dossier.subject);
-  if (m0 && !topicAlreadyHasMetric) {
-    shot1Text =
-      dossier.pillar === 'west-insight'
-        ? `${m0.value}！${hookTopic}，${hookSuffix}`
-        : dossier.pillar === 'huaxia-history'
-        ? `${m0.value}！关于${dossier.subject}的这段真实历史，${hookSuffix}`
-        : `${m0.value}！${dossier.subject}这次带来的焦点进展，${hookSuffix}`;
-  } else if (!hasSubjectInHook && hookTopic.length <= 18) {
-    shot1Text = `${hookTopic}！${dossier.subject}这次${hookSuffix}`;
-  } else {
-    shot1Text = `${hookTopic}，${hookSuffix}`;
+  // 将长事实句按句内主分号/关键逗号拆分出紧凑单镜句（16~34字），严禁把整段堆在一个镜头里
+  const shortFactUnits: string[] = [];
+  for (const pf of polishedFacts) {
+    if (pf.length <= 36) {
+      shortFactUnits.push(pf);
+      continue;
+    }
+    const parts = pf.split(/[；;，,]/).map((p) => p.trim()).filter(Boolean);
+    let buf = '';
+    for (const part of parts) {
+      const next = buf ? `${buf}，${part}` : part;
+      if (next.length > 32 && buf.length >= 12) {
+        shortFactUnits.push(buf);
+        buf = part;
+      } else {
+        buf = next;
+      }
+    }
+    if (buf.length >= 10) shortFactUnits.push(buf);
   }
 
-  // 从已提取事实句中过滤掉残句并按顺位分配到 镜头2 / 镜头4 / 镜头5 / 镜头6
-  const usableFacts = facts
-    .map((f) => ({ raw: f, hasNum: /\d+/.test(f) }))
-    .filter((f) => polishFactForNarration(f.raw, '', 58).length >= 15);
-  const usedFactIdx = new Set<number>();
-  const takeFact = (preferNum: boolean, prefix: string): string => {
-    let idx = preferNum
-      ? usableFacts.findIndex((f, i) => !usedFactIdx.has(i) && f.hasNum)
-      : usableFacts.findIndex((_, i) => !usedFactIdx.has(i));
-    if (idx < 0 && preferNum) {
-      idx = usableFacts.findIndex((_, i) => !usedFactIdx.has(i));
+  const usedUnits = new Set<number>();
+  const takeFact = (preferMetric = false, regexHint?: RegExp): string => {
+    let idx = -1;
+    if (regexHint) {
+      idx = shortFactUnits.findIndex((u, i) => !usedUnits.has(i) && regexHint.test(u));
+    }
+    if (idx < 0 && preferMetric) {
+      idx = shortFactUnits.findIndex((u, i) => !usedUnits.has(i) && hasRealQuantitativeMetric(u));
+    }
+    if (idx < 0) {
+      idx = shortFactUnits.findIndex((_, i) => !usedUnits.has(i));
     }
     if (idx < 0) return '';
-    usedFactIdx.add(idx);
-    return polishFactForNarration(usableFacts[idx].raw, prefix, 58);
+    usedUnits.add(idx);
+    return shortFactUnits[idx].replace(/[，,；;。！？!?]+$/, '') + '。';
   };
 
-  // Shot 2：事实落地（优先使用第 1 条高密度原文/摘要事实句，交代清楚“谁、在哪里、做了什么”）
-  const shot2Text =
-    takeFact(false, '先看最核心的事实：') ||
-    `事情的焦点落在${dossier.subject}身上：${makeSafeShortTitle(dossier.eventAction, 28)}。`;
+  // 1. 黄金 3 秒钩子（零废话、完整上下文、反差/硬指标直接炸开！）
+  const metricLead =
+    m0 && m1
+      ? `${m0.label}${m0.value}、${m1.label}${m1.value}`
+      : m0
+      ? `${m0.label}高达${m0.value}`
+      : '';
+  let shot1Text = '';
+  if (dossier.pillar === 'huaxia-history') {
+    shot1Text = metricLead
+      ? `${metricLead}，这就是${dossier.subject}当年留下的真实记录。`
+      : `${makeSafeShortTitle(dossier.cleanTopic, 28)}，背后藏着一段鲜为人知的关键历史。`;
+  } else if (isTechFast && metricLead) {
+    shot1Text = `${metricLead}，${dossier.subject}刚发布了${displayProduct}。`;
+  } else {
+    shot1Text = `${makeSafeShortTitle(dossier.cleanTopic, 30)}。`;
+  }
 
-  // Shot 3：背景与痛点（讲清在这件事之前，行业/历史/现实面临什么具体卡点）
-  const shot3Text = bp.painPoint(dossier, bIdx);
-
-  // Shot 4：机制/细节拆解 ①（优先承接原文第 2 条事实句，否则使用细分子领域精准机制解析）
-  const shot4Text = takeFact(false, '往深一层拆解，') || bp.mechanism(dossier, bIdx);
-
-  // Shot 5：数据/实证对比 ②（优先融合带数字的原文实锤事实句，否则走精准量化对比）
-  const shot5Text = takeFact(true, '再看这组关键数据：') || bp.evidenceContrast(dossier, bIdx);
-
-  // Shot 6：延伸事实/连锁影响 ③（优先利用下一条未用过的原文核心事实句，否则走直接下游影响）
-  const shot6Text = takeFact(false, '更值得留意的是，') || bp.downstreamImpact(dossier, bIdx);
-
-  // Shot 7：本质洞察（只针对本主题提炼一句扎实判断，零口号）
-  const shot7Text = bp.coreInsight(dossier, bIdx);
-
-  // Shot 8：主题回扣 + 评论区专属互动提问
-  const closing = bp.closingQuestion(dossier, bIdx);
-
-  const kwPool = dossier.keywords.length >= 4 ? dossier.keywords : ['technology', 'city', 'aerial', 'night'];
-  const pickShotKws = (idx: number): string[] => {
-    const start = (idx + bIdx) % kwPool.length;
-    return [
-      kwPool[start],
-      kwPool[(start + 1) % kwPool.length],
-      kwPool[(start + 2) % kwPool.length],
-    ];
-  };
-
-  const motions: CameraMotion[] = [
-    'dolly-in',
-    'pan-right',
-    'pan-left',
-    'dolly-in',
-    'crane-up',
-    'dolly-out',
-    'dramatic-zoom',
-    'dolly-out',
-  ];
+  // 2. 精编 10~12 镜高信息密度叙事链（总字数约 230~290 字 → 45~58 秒黄金完播时长！）
+  const factLaunch = takeFact(false, /开幕|大会|亮相|正式/);
+  const factScenario = takeFact(false, /面向|定位|制造|仓储|电力|物流|科研|场景/);
+  const factMetric = takeFact(true, /负载|覆盖|无故障|千小时|kg|米|%|Token\/s|MW|GW/);
+  const factToolchain = takeFact(false, /工具链|标定|部署|可靠性|操作能力|交付|开源|算法/);
+  const factExtra = takeFact(false);
 
   const shotSpecs: Array<{
     chapterTitle: string;
     narration: string;
     impactHeadline: string;
     dataHighlight?: { value: string; label: string };
-  }> = [
-    {
-      chapterTitle: '01 · 核心破题',
-      narration: shot1Text,
-      impactHeadline: m0 ? `${m0.value} 破题` : makeShortLabel(dossier.shortTitle, 10),
-      dataHighlight: m0 ? { value: m0.value, label: m0.label } : undefined,
-    },
-    {
-      chapterTitle: '02 · 事实还原',
-      narration: shot2Text,
-      impactHeadline: makeShortLabel(dossier.subject, 10),
-      dataHighlight: m1 ? { value: m1.value, label: m1.label } : undefined,
-    },
-    {
-      chapterTitle: '03 · 痛点背景',
-      narration: shot3Text,
-      impactHeadline: '痛点卡在哪里',
-    },
-    {
-      chapterTitle: '04 · 机制拆解',
-      narration: shot4Text,
-      impactHeadline: '关键突破拆解',
-    },
-    {
-      chapterTitle: '05 · 实证对比',
-      narration: shot5Text,
-      impactHeadline: m0 ? `${m0.value} 对比` : '核心反差对照',
-      dataHighlight: m0 ? { value: m0.value, label: m0.label } : undefined,
-    },
-    {
-      chapterTitle: '06 · 连锁影响',
-      narration: shot6Text,
-      impactHeadline: '下游格局变化',
-    },
-    {
-      chapterTitle: '07 · 核心判断',
-      narration: shot7Text,
-      impactHeadline: '底层逻辑提炼',
-    },
-    {
-      chapterTitle: '08 · 话题互动',
-      narration: closing.narration,
-      impactHeadline: '你怎么看？',
-    },
-  ];
+  }> = [];
 
+  // 镜 1：黄金 3 秒钩子（精炼短促 ~24 字 → 约 4.2s）
+  shotSpecs.push({
+    chapterTitle: m0 ? `${m0.value}` : bp.badge,
+    narration: shot1Text,
+    impactHeadline: buildCleanCoverTitle(dossier),
+    dataHighlight: m0 ? { value: m0.value, label: m0.label } : undefined,
+  });
+
+  // 镜 2：真痛点反差（压到 ~24 字）
+  const rawPain = bp
+    .painPoint(dossier, bIdx)
+    .replace(/^为什么这么说[？?]\s*/, '')
+    .replace(/表演看着热闹，但一进真实工厂就卡壳：/, '看着热闹，进厂就卡壳：')
+    .trim();
+  shotSpecs.push({
+    chapterTitle: '行业难题',
+    narration: rawPain,
+    impactHeadline: '进厂就卡壳？',
+  });
+
+  // 镜 3：硬核数据实锤（触发 KPI 动态大屏，~24 字）
+  const metricsSummary =
+    dossier.metrics.length >= 2
+      ? `核心数据：${dossier.metrics
+          .slice(0, 3)
+          .map((m) => `${m.label.replace(/最高|全空间|平均/, '')}${m.value}`)
+          .join('，')}。`
+      : factMetric || bp.evidenceContrast(dossier, bIdx);
+  shotSpecs.push({
+    chapterTitle: m0 ? m0.value : '核心参数',
+    narration: metricsSummary,
+    impactHeadline: m0 ? m0.value : '关键实测',
+    dataHighlight: m0 ? { value: m0.value, label: m0.label } : undefined,
+  });
+
+  // 镜 4：核心技术链路（触发 Pipeline 架构流图，~24 字）
+  shotSpecs.push({
+    chapterTitle: '技术链路',
+    narration: bp
+      .mechanism(dossier, bIdx)
+      .replace(/的关键变化，是把/, '把')
+      .replace(/拧到了一起，让机器人能边看边调整动作/, '打通，边看边调动作'),
+    impactHeadline: '软硬协同',
+  });
+
+  // 镜 5：真实落地场景（触发 2x2 场景卡片网格，~24 字）
+  if (factScenario) {
+    shotSpecs.push({
+      chapterTitle: '落地场景',
+      narration: factScenario.replace(/^产品定位上，/, '').replace(/等真实产业场景/, '四大场景'),
+      impactHeadline: '真实工业工位',
+    });
+  }
+
+  // 镜 6：工程部署能力（~20 字）
+  if (factToolchain) {
+    shotSpecs.push({
+      chapterTitle: '工程部署',
+      narration: factToolchain.replace(/高可靠性、强操作能力、低部署门槛与规模化交付能力/, '高可靠、低门槛、可规模化交付'),
+      impactHeadline: '开箱即用',
+    });
+  }
+
+  // 镜 7：新旧对比冲击（触发 Versus 分屏对照，~24 字）
+  const cmp = bp.compare(dossier);
+  const cleanAfterLabel = cmp.afterLabel.startsWith(dossier.subject)
+    ? cmp.afterLabel.slice(dossier.subject.length).replace(/^的/, '').trim() || cmp.afterLabel
+    : cmp.afterLabel;
+  shotSpecs.push({
+    chapterTitle: '新旧对照',
+    narration: `过去${cmp.beforeValue}只跑脚本，现在靠${cleanAfterLabel}算平经济账。`,
+    impactHeadline: `${cmp.beforeValue} → ${cmp.afterValue}`,
+  });
+
+  // 镜 8：产业意义（~22 字）
+  shotSpecs.push({
+    chapterTitle: '产业拐点',
+    narration: bp
+      .downstreamImpact(dossier, bIdx)
+      .replace(/^这意味着机器人正从舞台演示转向/, '它正从展厅走向'),
+    impactHeadline: '按小时算价值',
+  });
+
+  // 镜 9：高光一句判断（触发 Verdict Spotlight，~24 字）
+  shotSpecs.push({
+    chapterTitle: '核心判断',
+    narration: bp
+      .coreInsight(dossier, bIdx)
+      .replace(/这类项目能不能跑出来，/, '能不能跑出来，'),
+    impactHeadline: '稳不稳才是关键',
+  });
+
+  // 镜 10：紧扣本品的评论区二选一互动（~22 字）
+  const closing = bp.closingQuestion(dossier, bIdx);
+  shotSpecs.push({
+    chapterTitle: '互动讨论',
+    narration: closing.narration
+      .replace(/^你觉得像/, '')
+      .replace(/这样的人形机器人，最快会在/, '最快在')
+      .replace(/先普及？评论区聊聊。/, '普及？评论区聊聊。'),
+    impactHeadline: '你怎么看？',
+  });
+
+  const artTheme = resolveArtThemeForDossier(dossier);
   const rawScenes: SceneItem[] = shotSpecs.map((s, idx) => {
     const cleanNarration = normalizeSubtitleDisplayText(s.narration);
+    const cameraMotion = getBalancedCameraMotion(idx);
+    const directives = craftMasterShotDirectives({
+      narration: cleanNarration,
+      chapterTitle: s.chapterTitle,
+      shotIndex: idx,
+      totalShots: shotSpecs.length,
+      dossier,
+      artTheme,
+      cameraMotion,
+      batchNumber,
+    });
+    const speedDivisor = isTechFast ? 6.0 : 4.8;
     return {
       id: `shot-${idx + 1}`,
       chapterTitle: s.chapterTitle,
@@ -2518,10 +3307,10 @@ function buildFactDrivenProgressiveStoryboard(
       subtitleText: cleanNarration,
       impactHeadline: s.impactHeadline,
       dataHighlight: s.dataHighlight,
-      videoKeywords: pickShotKws(idx),
-      imagePrompt: `${dossier.cleanTopic} - ${s.chapterTitle}`,
-      cameraMotion: motions[idx % motions.length],
-      durationInSeconds: Math.max(3.6, Number((cleanNarration.length / 5.1).toFixed(2))),
+      videoKeywords: directives.videoKeywords,
+      imagePrompt: directives.imagePrompt,
+      cameraMotion,
+      durationInSeconds: Math.max(2.6, Math.min(6.2, Number((cleanNarration.length / speedDivisor).toFixed(2)))),
     };
   });
 
@@ -2534,15 +3323,23 @@ function buildFactDrivenProgressiveStoryboard(
   const qualityReport = auditStoryboardQuality(choreographed, dossier, 'builtin-fact');
 
   const dynamicTags = [
-    ...dossier.entities.slice(0, 2).map((e) => e.replace(/\s+/g, '')),
+    dossier.subject,
+    ...dossier.entities.filter((e) => e !== dossier.subject).slice(0, 2).map((e) => e.replace(/\s+/g, '')),
     ...bp.tags,
   ]
-    .filter((v, i, arr) => v.length >= 2 && arr.indexOf(v) === i)
+    .filter((v, i, arr) => v && v.length >= 2 && arr.indexOf(v) === i)
     .slice(0, 5);
 
-  const coverSubtitle = m0
-    ? `${makeShortLabel(dossier.subject, 10)} · ${m0.value}深度拆解`
-    : `${makeShortLabel(dossier.subject, 10)} · 从事实到底层逻辑`;
+  const coverTitle = buildCleanCoverTitle(dossier);
+  const coverSubtitle =
+    dossier.metrics.length >= 2
+      ? dossier.metrics
+          .slice(0, 3)
+          .map((m) => (m.value.length <= 6 && m.label.length <= 6 ? `${m.label}${m.value}` : m.value))
+          .join(' · ')
+      : m0
+      ? `${dossier.subject} · ${m0.label}${m0.value}`
+      : `${dossier.subject} · 核心突破拆解`;
 
   return {
     id,
@@ -2550,22 +3347,23 @@ function buildFactDrivenProgressiveStoryboard(
     visualStyle,
     productionMode,
     targetFps,
-    title: dossier.cleanTopic,
+    title: coverTitle,
     englishTitle: bp.englishTitle,
     hookText: shot1Text,
     summary:
       dossier.cleanSummary ||
-      `${dossier.cleanTopic}：围绕${dossier.subject}循序渐进拆解核心事实、底层机制与后续影响。`,
+      `${dossier.cleanTopic}：围绕${dossier.subject}拆解核心事实、技术亮点与真实落地进展。`,
     tags: dynamicTags,
-    coverTitle: dossier.shortTitle,
+    coverTitle,
     coverSubtitle,
     coverBadge: bp.badge || meta.badgeText,
-    outroTitle: closing.outroTitle,
+    outroTitle: `${displayProduct} · ${isTechFast ? '落地拐点' : '深度纪实'}`,
     outroCta: closing.outroCta,
     qualityReport,
     voiceId,
     bgmMood: dossier.pillar,
     batchNumber,
+    articleImages: dossier.articleImages,
     scenes: choreographed,
   };
 }
@@ -2690,13 +3488,13 @@ async function tryGenerateWithLlmProvider(params: {
     try {
       const parsed = StoryboardSchema.safeParse(parseJsonFromLlmText(raw));
       if (!parsed.success) {
-        revisionFeedback = '上一次输出缺少必要字段或 scenes 数量不是 8 条，请严格按 JSON Schema 返回完整 8 镜。';
+        revisionFeedback = '上一次输出缺少必要字段或 scenes 数量不足，请严格按 JSON Schema 返回 14~20 镜精编连贯脚本。';
         continue;
       }
 
       const data = parsed.data;
-      const motions: CameraMotion[] = ['dolly-in', 'pan-right', 'pan-left', 'dolly-in', 'crane-up', 'dolly-out', 'dramatic-zoom', 'dolly-out'];
-      const rawScenes: SceneItem[] = data.scenes.map((s, idx) => {
+      const artTheme = resolveArtThemeForDossier(dossier);
+      const initialLlmScenes: SceneItem[] = data.scenes.map((s, idx) => {
         const cleanNarration = normalizeSubtitleDisplayText(s.narration);
         const cleanSubtitle = normalizeSubtitleDisplayText(s.subtitleText || s.narration);
         return {
@@ -2704,11 +3502,17 @@ async function tryGenerateWithLlmProvider(params: {
           id: `shot-${idx + 1}`,
           narration: cleanNarration,
           subtitleText: cleanSubtitle,
-          imagePrompt: s.imagePrompt ?? `${s.videoKeywords.join(' ')} cinematic documentary shot`,
-          cameraMotion: s.cameraMotion ?? motions[idx % motions.length],
-          durationInSeconds: Math.max(3.4, Number((cleanNarration.length / 5.1).toFixed(2))),
+          imagePrompt: s.imagePrompt ?? '',
+          cameraMotion: s.cameraMotion ?? getBalancedCameraMotion(idx),
+          durationInSeconds: Math.max(3.8, Number((cleanNarration.length / 4.8).toFixed(2))),
         };
       });
+      const rawScenes = refineLlmScenesPacingAndPrompts(
+        initialLlmScenes,
+        dossier,
+        artTheme,
+        batchNumber
+      );
 
       const choreographed = attachEditorialSpecs(
         applyCinemaTwistChoreography(rawScenes, dossier, batchNumber, data.compareData),
@@ -2746,8 +3550,8 @@ async function tryGenerateWithLlmProvider(params: {
         bestCandidate = { storyboard, score: totalScore };
       }
 
-      // 质量达标（零套话 + 主题紧扣度 >= 65 + 恰好 8 镜）直接通过！
-      if (quality.clicheCount === 0 && quality.topicRelevanceScore >= 65 && choreographed.length === 8) {
+      // 质量达标（零套话 + 主题紧扣度 >= 65 + 8~12 镜完整结构）直接通过！
+      if (quality.clicheCount === 0 && quality.topicRelevanceScore >= 65 && choreographed.length >= 8) {
         return storyboard;
       }
 
@@ -2803,8 +3607,26 @@ export async function generateStoryboard(params: {
       ? settings.techVoiceId
       : settings.defaultVoiceId);
 
+  // 0. 优先启用 v5.0 五段式纪录片状态机（prompts/01~05 + 标杆题材高密度蓝本 + 铁面 QA Critic）
+  const v5Result = await generateDocumentaryStoryboardV5({
+    topic: params.topic,
+    summary: params.summary,
+    sourceUrl: params.sourceUrl,
+    templateId: params.templateId,
+    visualStyle,
+    productionMode,
+    targetFps,
+    voiceId,
+    batchNumber,
+  });
+  if (v5Result) {
+    v5Result.storyboard.articleImages = v5Result.storyboard.articleImages ?? dossier.articleImages;
+    v5Result.storyboard.sourceUrl = v5Result.storyboard.sourceUrl ?? params.sourceUrl;
+    return v5Result;
+  }
+
   const systemPrompt =
-    '你是拥有百万粉丝的深度短视频总导演，擅长围绕具体主题做 8 镜头循序渐进的高密度事实拆解，坚决杜绝空洞套话，严格输出合法 JSON。';
+    '你是拥有百万粉丝的深度短视频总导演，擅长围绕具体主题做高密度纪实拆解，坚决杜绝元语言废话与研报槽位词，严格输出合法 JSON。';
 
   // 1. 优先尝试用户配置的 OpenAI 兼容云端大模型（如 DeepSeek / 通义千问 / 豆包 / OpenAI）
   if (settings.llmApiKey?.trim() && settings.llmApiBaseUrl?.trim()) {
@@ -2828,7 +3650,7 @@ export async function generateStoryboard(params: {
       batchNumber,
     });
     if (cloudSb) {
-      return { engine: 'cloud-llm', storyboard: cloudSb };
+      return { engine: 'cloud-llm', storyboard: sanitizeAndUpgradeStoryboardToV5(cloudSb, dossier) };
     }
   }
 
@@ -2851,20 +3673,38 @@ export async function generateStoryboard(params: {
       batchNumber,
     });
     if (ollamaSb) {
-      return { engine: 'ollama', storyboard: ollamaSb };
+      return { engine: 'ollama', storyboard: sanitizeAndUpgradeStoryboardToV5(ollamaSb, dossier) };
     }
   }
 
-  // 3. 零 API Key 兜底：事实驱动「8 镜循序渐进」引擎（自动抽取原文事实、指标、实体并同步可视化）
-  return {
+  // 3. v7.0 大V爆款 5-Beat 引擎（科技/商业赛道优先启用：零循环框、人话翻译、真机多机位、Vox 浅米白反转！）
+  const viralV7 = buildViralCreatorStoryboardV7({
+    dossier,
+    visualStyle,
+    productionMode,
+    targetFps,
+    voiceId,
+    batchNumber,
+  });
+  if (viralV7) {
+    return { engine: 'builtin-fact', storyboard: viralV7 };
+  }
+
+  // 4. 兜底通用事实引擎（华夏历史或特殊未覆盖赛道）
+  const built = buildFactDrivenProgressiveStoryboard(
+    dossier,
+    visualStyle,
+    productionMode,
+    targetFps,
+    voiceId,
+    batchNumber
+  );
+    return {
     engine: 'builtin-fact',
-    storyboard: buildFactDrivenProgressiveStoryboard(
-      dossier,
-      visualStyle,
-      productionMode,
-      targetFps,
-      voiceId,
-      batchNumber
-    ),
+    storyboard: {
+      ...sanitizeAndUpgradeStoryboardToV5(built, dossier),
+      articleImages: dossier.articleImages,
+      sourceUrl: params.sourceUrl,
+    },
   };
 }

@@ -39,24 +39,20 @@ const TWIST_OPTIONS: Array<{ id: TwistEffectType; label: string }> = [
 ];
 
 const VISUAL_KIND_OPTIONS: Array<{ id: EditorialVisualKind; label: string }> = [
-  { id: 'real-footage', label: '超清实拍画框' },
-  { id: 'editorial-map', label: 'HTML 动态地图' },
-  { id: 'editorial-chart', label: 'HTML 数据大屏' },
-  { id: 'editorial-timeline', label: 'HTML 时间轴' },
-  { id: 'editorial-versus', label: 'HTML 对比矩阵' },
-  { id: 'editorial-blueprint', label: 'HTML 蓝图卷轴' },
-  { id: 'editorial-hook', label: 'HTML 杂志封面' },
+  { id: 'real-footage', label: '实景史料 / AI 电影静帧' },
+  { id: 'doc-nautical-map', label: '纪实暗金 · 羊皮航线/路线图' },
+  { id: 'doc-scale-compare', label: '纪实暗金 · 历史/工程比例尺' },
+  { id: 'doc-mechanism-blueprint', label: '纪实暗金 · 器物/工程剖面蓝图' },
+  { id: 'doc-archival-still', label: '纪实暗金 · 极简档案画布' },
+  { id: 'editorial-chart', label: '数据柱图' },
+  { id: 'editorial-map', label: '脉络节点图' },
 ];
 
 const PURE_HTML_CYCLE: EditorialVisualKind[] = [
-  'editorial-hook',
-  'editorial-blueprint',
-  'editorial-map',
-  'editorial-timeline',
-  'editorial-chart',
-  'editorial-versus',
-  'editorial-blueprint',
-  'editorial-hook',
+  'doc-nautical-map',
+  'doc-scale-compare',
+  'doc-mechanism-blueprint',
+  'doc-archival-still',
 ];
 import { VideoRouter } from '../../remotion/Root';
 import { FPS, computeTimeline } from '../../remotion/utils/timing';
@@ -90,6 +86,8 @@ export const StudioPage: React.FC<StudioPageProps> = ({
 
   const [draftProject, setDraftProject] = useState<VideoProject | null>(null);
   const [storyboard, setStoryboard] = useState<VideoStoryboard | null>(null);
+  const [regenSceneIdx, setRegenSceneIdx] = useState<number | null>(null);
+  const [auditingQa, setAuditingQa] = useState(false);
   const topicListRef = useRef<HTMLDivElement | null>(null);
 
   const filteredTopics = useMemo(() => {
@@ -143,18 +141,30 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const handleSwitchProductionMode = (nextMode: ProductionMode) => {
     setProductionMode(nextMode);
     if (!storyboard) return;
-    const hybridHtmlMap: Record<number, EditorialVisualKind> = {
-      2: 'editorial-map',
-      4: storyboard.templateId === 'huaxia-history' ? 'editorial-versus' : 'editorial-chart',
-      6: storyboard.templateId === 'china-tech' ? 'editorial-blueprint' : 'editorial-timeline',
-    };
+    const isHistory = storyboard.templateId === 'huaxia-history';
+    const isWest = storyboard.templateId === 'west-insight';
+    const htmlPalette: EditorialVisualKind[] = isHistory
+      ? ['cinema-history-scroll', 'editorial-map', 'cinema-kinetic-opener', 'cinema-history-scroll']
+      : isWest
+      ? ['cinema-geopolitics-radar', 'cinema-industrial-clash', 'cinema-kinetic-opener', 'editorial-chart']
+      : ['cinema-kinetic-opener', 'cinema-chip-neural', 'cinema-energy-grid', 'editorial-chart', 'cinema-deep-space'];
+    const total = storyboard.scenes.length;
+    let htmlSlot = 0;
     const nextScenes = storyboard.scenes.map((s, idx) => {
-      const nextKind: EditorialVisualKind =
-        nextMode === 'pure-html-motion'
-          ? s.editorialSpec && s.editorialSpec.kind !== 'real-footage'
+      const isClimax = idx === total - 2;
+      const isTwist = Boolean(s.twistEffect && s.twistEffect !== 'smooth-cut');
+      const isHybridHtml = idx > 0 && idx < total - 1 && (isClimax || isTwist || idx % 2 === 0);
+      let nextKind: EditorialVisualKind = 'real-footage';
+      if (nextMode === 'pure-html-motion') {
+        nextKind =
+          isClimax
+            ? 'cinema-climax-verdict'
+            : s.editorialSpec && s.editorialSpec.kind !== 'real-footage'
             ? s.editorialSpec.kind
-            : PURE_HTML_CYCLE[idx % PURE_HTML_CYCLE.length]
-          : hybridHtmlMap[idx] ?? 'real-footage';
+            : htmlPalette[idx % htmlPalette.length];
+      } else if (isHybridHtml) {
+        nextKind = isClimax ? 'cinema-climax-verdict' : htmlPalette[htmlSlot++ % htmlPalette.length];
+      }
       return {
         ...s,
         mediaType: nextKind === 'real-footage' ? ('video' as const) : ('html' as const),
@@ -221,7 +231,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     if (!draftProject || !storyboard) return;
     setRendering(true);
     try {
-      onNotify('已启动院线级全自动生产（8镜头真动态实拍 + 丝滑电影混音 + 电影级多转折成片）...');
+      onNotify('已启动院线级全自动生产（16+ 精编快切多镜头 + 定制电影级 HTML 动态奇观 + 丝滑混音成片）...');
       const res = await window.autoReel.renderProject(draftProject.id, storyboard);
       await onProjectUpdated();
       if (res.status === 'READY') {
@@ -337,7 +347,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                 </div>
                 <div className="text-[11px] text-zinc-500 flex items-center justify-between gap-2">
                   <span className="truncate">{t.source}</span>
-                  <span className="shrink-0">8镜头实拍</span>
+                  <span className="shrink-0">多镜精编</span>
                 </div>
               </button>
             );
@@ -454,11 +464,11 @@ export const StudioPage: React.FC<StudioPageProps> = ({
             className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-black text-sm font-bold flex items-center justify-center gap-2 transition"
           >
             {generatingScript ? <Loader2 size={16} className="animate-spin" /> : <Wand2 size={16} />}
-            {generatingScript ? '正在编排 8 镜头多转折电影脚本...' : '生成 8 镜头多转折电影脚本 & 实时预览'}
+            {generatingScript ? '正在精编多镜头快切与摄影级提示词...' : '生成精编多镜头电影脚本（5~8s/镜）& 实时预览'}
           </button>
         </div>
 
-        {/* 8 镜头快切分镜编辑区 */}
+        {/* 10 镜头深度分镜编辑区 */}
         {storyboard && (
           <div className="pt-3 border-t border-zinc-800 space-y-3">
             <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -477,34 +487,197 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               </div>
             </div>
 
+            {/* 人工闸口 1：事实锚点 & QA Critic 铁面质检面板 */}
+            {(storyboard.factAnchorPack || storyboard.qaCriticReport) && (
+              <div className="p-3 rounded-xl bg-zinc-950/90 border border-zinc-800 space-y-2 text-[11px]">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2">
+                    <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 font-semibold">
+                      闸口 1 · 事实与质检
+                    </span>
+                    {storyboard.qaCriticReport && (
+                      <span
+                        className={`px-2 py-0.5 rounded font-mono font-bold ${
+                          storyboard.qaCriticReport.pass
+                            ? 'bg-emerald-500/15 text-emerald-300'
+                            : 'bg-rose-500/20 text-rose-300'
+                        }`}
+                      >
+                        {storyboard.qaCriticReport.pass
+                          ? `QA 通过 · ${storyboard.qaCriticReport.score_100}分`
+                          : `QA 拦截 · ${storyboard.qaCriticReport.critical_issues.length}项致命问题`}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    disabled={auditingQa}
+                    onClick={async () => {
+                      if (!storyboard) return;
+                      setAuditingQa(true);
+                      try {
+                        const report = await window.autoReel.auditStoryboard(storyboard);
+                        setStoryboard({ ...storyboard, qaCriticReport: report });
+                        onNotify(
+                          report.pass
+                            ? `铁面质检通过（${report.score_100}分），无元语言/错朝代/截断穿帮`
+                            : `质检拦截到 ${report.critical_issues.length} 项问题，请按提示修改`
+                        );
+                      } finally {
+                        setAuditingQa(false);
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-[11px]"
+                  >
+                    {auditingQa ? '质检中...' : '重跑铁面质检'}
+                  </button>
+                </div>
+                {storyboard.factAnchorPack && (
+                  <div className="text-zinc-400 space-y-1">
+                    <div>
+                      <span className="text-zinc-500">时空坐标：</span>
+                      <span className="text-zinc-200">{storyboard.factAnchorPack.era_and_geography}</span>
+                    </div>
+                    <div>
+                      <span className="text-zinc-500">违禁混淆黑名单：</span>
+                      <span className="text-rose-300/90">
+                        {storyboard.factAnchorPack.forbidden_confusions.slice(0, 10).join('、')}
+                      </span>
+                    </div>
+                  </div>
+                )}
+                {storyboard.qaCriticReport && storyboard.qaCriticReport.critical_issues.length > 0 && (
+                  <div className="rounded-lg bg-rose-500/10 border border-rose-500/30 p-2 text-rose-200 space-y-0.5">
+                    {storyboard.qaCriticReport.critical_issues.map((iss, i) => (
+                      <div key={i}>
+                        • 镜 {iss.scene_id} [{iss.stage_to_rerun}]：{iss.reason}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="space-y-2.5">
               {storyboard.scenes.map((scene, idx) => (
                 <div
                   key={scene.id}
-                  className="p-3 rounded-xl bg-zinc-900/85 border border-zinc-800 space-y-2"
+                  className={`p-3 rounded-xl bg-zinc-900/85 border space-y-2 ${
+                    scene.humanReviewRequired ? 'border-amber-500/60' : 'border-zinc-800'
+                  }`}
                 >
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-amber-300">
-                      镜头 0{idx + 1} {scene.chapterTitle ? `· ${scene.chapterTitle}` : ''}
-                    </span>
-                    <div className="flex items-center gap-2">
+                  <div className="flex items-center justify-between text-xs gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      {scene.imagePath && (
+                        <img
+                          src={scene.imageUrl || window.autoReel.toMediaUrl(scene.imagePath)}
+                          alt=""
+                          className="w-8 h-12 rounded object-cover border border-zinc-700 shrink-0"
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <span className="font-semibold text-amber-300">
+                          镜 {String(idx + 1).padStart(2, '0')}
+                        </span>
+                        {scene.displayBadge && (
+                          <span className="ml-2 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-200 text-[10px]">
+                            角标: {scene.displayBadge}
+                          </span>
+                        )}
+                        {(scene.silenceBeforeSec ?? 0) >= 0.35 && (
+                          <span className="ml-1.5 px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 text-[10px]">
+                            骤停留白 {scene.silenceBeforeSec}s
+                          </span>
+                        )}
+                        {scene.humanReviewRequired && (
+                          <span className="ml-1.5 px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px]">
+                            闸口2建议复核: {scene.reviewReason || '史实细节'}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        disabled={regenSceneIdx === idx}
+                        onClick={async () => {
+                          if (!storyboard) return;
+                          setRegenSceneIdx(idx);
+                          try {
+                            const updatedScene = await window.autoReel.regenerateSceneVisual({
+                              projectId: draftProject?.id || storyboard.id,
+                              scene,
+                              pillar: storyboard.templateId,
+                              topic: topicInput || storyboard.title,
+                              forbiddenConfusions:
+                                storyboard.factAnchorPack?.forbidden_confusions ?? [],
+                            });
+                            updateScene(idx, {
+                              ...updatedScene,
+                              imageUrl: updatedScene.imagePath
+                                ? window.autoReel.toMediaUrl(updatedScene.imagePath)
+                                : undefined,
+                            });
+                            onNotify(`镜 ${String(idx + 1).padStart(2, '0')} 已单镜重生画面（不重跑整片）`);
+                          } catch (err) {
+                            onNotify(`单镜重生失败: ${err instanceof Error ? err.message : String(err)}`);
+                          } finally {
+                            setRegenSceneIdx(null);
+                          }
+                        }}
+                        className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 text-[11px]"
+                        title="仅按本镜提示词重新出图或切换新史料，不重跑整条视频"
+                      >
+                        {regenSceneIdx === idx ? '重生中...' : '单镜重生'}
+                      </button>
                       <button
                         onClick={async () => {
                           const picked = await window.autoReel.pickLocalImage();
                           if (picked) {
                             updateScene(idx, {
+                              mediaType: 'image',
                               imagePath: picked,
                               imageUrl: window.autoReel.toMediaUrl(picked),
+                              humanReviewRequired: false,
                             });
-                            onNotify(`镜头 0${idx + 1} 已导入自定义本地画面`);
+                            onNotify(`镜 ${String(idx + 1).padStart(2, '0')} 已替换为本地图片`);
                           }
                         }}
                         className="px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px]"
                       >
-                        {scene.imagePath ? '更换画面' : '导入本地画面'}
+                        {scene.imagePath ? '换本地图' : '导入本地图'}
                       </button>
                       <span className="text-zinc-500 font-mono">{scene.durationInSeconds}s</span>
                     </div>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <input
+                      value={scene.displayBadge ?? ''}
+                      onChange={(e) =>
+                        updateScene(idx, {
+                          displayBadge: e.target.value.trim() ? e.target.value.slice(0, 8) : null,
+                        })
+                      }
+                      className="px-2 py-1 rounded-lg bg-zinc-950 border border-zinc-800 text-[11px] text-amber-200 focus:outline-none"
+                      placeholder="史实角标（<=8字，如 1405·刘家港，留空隐藏）"
+                    />
+                    <input
+                      value={scene.sfxCue ?? ''}
+                      onChange={(e) => updateScene(idx, { sfxCue: e.target.value })}
+                      className="px-2 py-1 rounded-lg bg-zinc-950 border border-zinc-800 text-[11px] text-emerald-300/90 focus:outline-none"
+                      placeholder="环境音效提示（如 木船吱呀+海浪）"
+                    />
+                    <input
+                      type="number"
+                      step="0.1"
+                      min="0"
+                      max="1.2"
+                      value={scene.silenceBeforeSec ?? 0}
+                      onChange={(e) =>
+                        updateScene(idx, { silenceBeforeSec: Math.max(0, Number(e.target.value) || 0) })
+                      }
+                      className="px-2 py-1 rounded-lg bg-zinc-950 border border-zinc-800 text-[11px] text-indigo-300 focus:outline-none"
+                      placeholder="前留白秒数 (0~1.2)"
+                      title="骤停留白秒数（>=0.4s 时自动抽空 BGM）"
+                    />
                   </div>
                   <textarea
                     rows={2}
@@ -530,7 +703,13 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                       })
                     }
                     className="w-full px-2.5 py-1 rounded-lg bg-zinc-950 border border-zinc-800/80 text-[11px] text-cyan-300 focus:outline-none"
-                    placeholder="动态实拍视频英文检索词（逗号分隔，如 rocket launch, space）"
+                    placeholder="动态实拍视频英文检索词（逗号分隔，如 server, code, light）"
+                  />
+                  <input
+                    value={scene.imagePrompt ?? ''}
+                    onChange={(e) => updateScene(idx, { imagePrompt: e.target.value })}
+                    className="w-full px-2.5 py-1 rounded-lg bg-zinc-950 border border-zinc-800/60 text-[11px] text-amber-200/85 focus:outline-none"
+                    placeholder="摄影指导级分镜视觉提示词（景别 / 主体 / 光影 / 镜头焦段 / 运镜）"
                   />
                   <div className="flex items-center gap-2 pt-0.5 flex-wrap">
                     <select

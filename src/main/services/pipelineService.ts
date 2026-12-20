@@ -236,6 +236,9 @@ export async function runProjectRenderPipeline(
         topic: project.topic,
         projectId: project.id,
         batchNumber: project.storyboard.batchNumber ?? 1,
+        forbiddenConfusions: project.storyboard.factAnchorPack?.forbidden_confusions ?? [],
+        articleImages: project.storyboard.articleImages ?? [],
+        subDomain: undefined,
         onProgress: (done, total, detail) => {
           const pct = 34 + Math.round((done / total) * 18);
           update('GENERATING_VISUALS', pct, detail);
@@ -245,19 +248,23 @@ export async function runProjectRenderPipeline(
     ]);
 
     checkCancelled();
+    const scenesWithSfx = visualRes.scenes.map((sc) => ({
+      ...sc,
+      sfxPath: sc.sfxKind ? audioPack.sfxByKind[sc.sfxKind] : undefined,
+    }));
+
     const readyStoryboard: VideoStoryboard = {
       ...project.storyboard,
       productionMode,
       targetFps,
       bgmPath: audioPack.bgmPath,
-      // 彻底移除多余转场音效
       sfxBoomPath: undefined,
       sfxWhooshPath: undefined,
       sfxRiserPath: undefined,
       sfxImpactPath: undefined,
       sfxGlitchPath: undefined,
       sfxDrumPath: undefined,
-      scenes: visualRes.scenes,
+      scenes: scenesWithSfx,
     };
 
     update('RENDERING_VIDEO', 54, `正在启动母带级超清渲染（${targetFps}fps · PNG无损帧 · CRF15）...`, {

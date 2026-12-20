@@ -168,6 +168,7 @@ export async function renderStoryboardAssets(params: {
         audioUrl: reg(s.audioPath),
         videoUrl: reg(s.videoPath),
         imageUrl: reg(s.imagePath),
+        sfxUrl: reg(s.sfxPath),
       })),
     };
 

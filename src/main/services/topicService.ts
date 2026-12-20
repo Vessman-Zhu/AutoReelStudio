@@ -1,6 +1,7 @@
 import Parser from 'rss-parser';
 import crypto from 'crypto';
 import type { PillarId, TopicCandidate, VisualStyle } from '../../shared/types';
+import { stripMediaEditorialNotes } from '../../shared/speechSubtitle';
 import { store } from '../store/db';
 
 const USER_AGENT =
@@ -380,17 +381,42 @@ function parseGoogleNewsTitle(rawTitle: string, fallbackSource: string): { title
   const cleaned = rawTitle.replace(/\s+/g, ' ').trim();
   const sepIdx = cleaned.lastIndexOf(' - ');
   if (sepIdx > 10 && sepIdx < cleaned.length - 2) {
-    const headline = cleaned.slice(0, sepIdx).trim();
+    const headline = stripMediaEditorialNotes(cleaned.slice(0, sepIdx).trim());
     const publisher = cleaned.slice(sepIdx + 3).trim();
     if (publisher.length >= 2 && publisher.length <= 24) {
       return { title: headline, source: `${publisher} · 实时` };
     }
   }
-  return { title: cleaned, source: fallbackSource };
+  return { title: stripMediaEditorialNotes(cleaned), source: fallbackSource };
+}
+
+function trimIncompleteSnippetTail(text: string, maxLen = 240): string {
+  const hadEllipsis = /(?:\.{2,}|…+)\s*$/.test(text);
+  let s = text.replace(/(?:\.{2,}|…+)\s*$/, '').trim();
+  const wasHardCut = s.length > maxLen;
+  if (wasHardCut) {
+    s = s.slice(0, maxLen);
+  }
+  // 如果被 RSS 省略号截断或超长硬截断，优先回退到最后一个完整句号/问号/感叹号
+  if (hadEllipsis || wasHardCut) {
+    const lastEnd = Math.max(s.lastIndexOf('。'), s.lastIndexOf('！'), s.lastIndexOf('？'));
+    if (lastEnd >= 18) {
+      return s.slice(0, lastEnd + 1).trim();
+    }
+    // 只有一句时，如果末尾逗号后是残缺半句（<=6字或悬空动词），砍掉残缺尾巴
+    const lastComma = Math.max(s.lastIndexOf('，'), s.lastIndexOf(','));
+    if (lastComma >= 12) {
+      const tail = s.slice(lastComma + 1).trim();
+      if (tail.length <= 8) {
+        return s.slice(0, lastComma).trim();
+      }
+    }
+  }
+  return s;
 }
 
 function cleanSnippet(raw: string | undefined, fallback: string): string {
-  const text = (raw ?? fallback)
+  const decoded = (raw ?? fallback)
     .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;/gi, ' ')
     .replace(/&amp;/gi, '&')
@@ -399,7 +425,8 @@ function cleanSnippet(raw: string | undefined, fallback: string): string {
     .replace(/(?:最后)?(?:求观众老爷们?|求各位|记得).{0,24}(?:三连|关注|投币|点赞).*$/g, '')
     .replace(/\s+/g, ' ')
     .trim();
-  return (text || fallback).slice(0, 220);
+  const text = stripMediaEditorialNotes(decoded);
+  return trimIncompleteSnippetTail(text || stripMediaEditorialNotes(fallback), 240);
 }
 
 function isCleanTitle(title: string): boolean {

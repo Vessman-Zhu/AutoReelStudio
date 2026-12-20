@@ -13,7 +13,135 @@ export type EditorialVisualKind =
   | 'editorial-chart'
   | 'editorial-timeline'
   | 'editorial-versus'
-  | 'editorial-blueprint';
+  | 'editorial-blueprint'
+  | 'cinema-kinetic-opener'
+  | 'cinema-chip-neural'
+  | 'cinema-energy-grid'
+  | 'cinema-history-scroll'
+  | 'cinema-geopolitics-radar'
+  | 'cinema-industrial-clash'
+  | 'cinema-deep-space'
+  | 'cinema-climax-verdict'
+  | 'story-palace-lanterns'
+  | 'story-changan-avenue'
+  | 'story-emerald-mountains'
+  | 'story-silkroad-cosmos'
+  | 'story-craft-mechanism'
+  | 'story-epic-storm'
+  | 'story-lantern-festival'
+  | 'story-quantum-hyperway'
+  | 'story-aurora-energy'
+  | 'story-orbital-odyssey'
+  | 'story-geopolitics-horizon'
+  | 'story-climax-apotheosis'
+  | 'doc-nautical-map'
+  | 'doc-scale-compare'
+  | 'doc-mechanism-blueprint'
+  | 'doc-archival-still'
+  | 'tech-hook-banner'
+  | 'tech-kpi-cards'
+  | 'tech-versus-split'
+  | 'tech-pipeline-flow'
+  | 'tech-scenario-grid'
+  | 'tech-verdict-spotlight'
+  | 'viral-photo-hero'
+  | 'viral-photo-callout'
+  | 'viral-pain-slash'
+  | 'viral-scale-metaphor'
+  | 'viral-leaderboard-podium'
+  | 'viral-versus-clash'
+  | 'viral-kinetic-stamp'
+  | 'viral-ab-poll';
+
+export type DocumentaryStylePreset =
+  | 'historical_cinema_dark_gold'
+  | 'archival_ink_wash'
+  | 'modern_engineering_blueprint';
+
+export type VisualRouteMode =
+  | 'ai_cinema_image'
+  | 'archive_search'
+  | 'animated_map_or_data';
+
+export type ShotScale =
+  | 'extreme_closeup'
+  | 'closeup'
+  | 'medium'
+  | 'wide'
+  | 'map_aerial';
+
+export type SfxKind =
+  | 'ocean-waves'
+  | 'wood-creak'
+  | 'parchment-flip'
+  | 'brass-chime'
+  | 'deep-drum'
+  | 'wind-ambience'
+  | 'sub-whoosh'
+  | 'radar-pulse'
+  | 'metal-lock';
+
+export interface FactAnchorItem {
+  id: string;
+  claim: string;
+  detail_mechanism: string;
+  source_hint: string;
+  controversial: boolean;
+}
+
+export interface FactAnchorPack {
+  refined_title_angle: string;
+  era_and_geography: string;
+  core_conflict: string;
+  fact_anchors: FactAnchorItem[];
+  visual_must_have: string[];
+  forbidden_confusions: string[];
+}
+
+export interface BgmArcSegment {
+  start_sec: number;
+  end_sec: number;
+  mood: string;
+  intensity: number;
+}
+
+export interface SubtitleCueSpec {
+  text: string;
+  highlight?: string;
+}
+
+export interface QaCriticIssue {
+  scene_id: number;
+  stage_to_rerun: '01_fact_anchor' | '02_director_script' | '03_visual_router' | '04_tts_subtitle_prep';
+  reason: string;
+}
+
+export interface QaCriticReport {
+  pass: boolean;
+  score_100: number;
+  critical_issues: QaCriticIssue[];
+  warnings: string[];
+}
+
+export type CinemaArtTheme =
+  | 'obsidian-cyber-cyan'
+  | 'emerald-aurora-grid'
+  | 'imperial-ink-gold'
+  | 'crimson-dossier-noir'
+  | 'cobalt-orbital-violet'
+  | 'amber-industrial-steel';
+
+export interface CinemaSceneMeta {
+  artTheme?: CinemaArtTheme;
+  heroMetric?: string;
+  heroLabel?: string;
+  calloutTags?: string[];
+  stampText?: string;
+  quoteText?: string;
+  leftTag?: string;
+  rightTag?: string;
+  variantSeed?: number;
+}
 
 export interface EditorialSceneSpec {
   kind: EditorialVisualKind;
@@ -21,6 +149,7 @@ export interface EditorialSceneSpec {
   headline: string;
   subline?: string;
   sourceNote?: string;
+  cinemaMeta?: CinemaSceneMeta;
   bars?: Array<{ label: string; value: number; display: string; highlight?: boolean }>;
   milestones?: Array<{ year: string; title: string; detail: string }>;
   versus?: {
@@ -33,6 +162,35 @@ export interface EditorialSceneSpec {
     nodes: Array<{ name: string; x: number; y: number; tag?: string }>;
   };
   specs?: Array<{ label: string; value: string; percent: number }>;
+  scenarios?: Array<{ title: string; detail: string; tag?: string }>;
+  flowNodes?: Array<{ step: string; title: string; detail: string }>;
+  // v7.0 大V爆款混剪与物理隐喻专属载荷
+  visualTone?: 'dark' | 'paper-light' | 'crimson-alert';
+  metaphor?: {
+    type: 'weight' | 'reach' | 'endurance' | 'money' | 'speed';
+    value: string;
+    label: string;
+    analogy: string;
+    numericValue?: number;
+  };
+  podium?: {
+    badge: string;
+    title: string;
+    subtitle: string;
+    amount?: string;
+    stamp: string;
+    rankItems?: Array<{ label: string; highlight?: boolean; tag?: string }>;
+  };
+  slashItems?: string[];
+  calloutPin?: { xPct: number; yPct: number; label: string; sub?: string };
+  poll?: {
+    question: string;
+    leftLabel: string;
+    leftSub: string;
+    rightLabel: string;
+    rightSub: string;
+    leftPct: number;
+  };
 }
 
 export type ProjectStatus =
@@ -114,10 +272,33 @@ export interface SceneItem {
   videoFlipX?: boolean;       // 极端兜底镜像防重标记
   imagePath?: string;         // 备用/自定义静态原画路径
   imageUrl?: string;
+  imageAspect?: number;       // 图片宽高比 (width / height)，用于 9:16 竖屏智能模糊背景框适配
+  isArticlePhoto?: boolean;   // 是否为新闻原文实拍高清图
+  photoCrop?: 'full' | 'upper' | 'lower' | 'left' | 'right'; // 单图多机位裁剪
   audioPath?: string;
   audioUrl?: string;
   durationInSeconds: number;
   wordTimings?: WordTiming[];
+  // v5.0 五段式纪录片状态机扩展字段
+  factRef?: string;
+  emotionLevel?: 1 | 2 | 3 | 4 | 5;
+  shotScale?: ShotScale;
+  silenceBeforeSec?: number;
+  displayBadge?: string | null;       // <=8字史实角标（地名/年份/器物名），严禁出现槽位词或省略号
+  visualMode?: VisualRouteMode;
+  visualBrief?: string;
+  archiveQueries?: string[];
+  negativePromptEn?: string;
+  continuityTag?: string;
+  humanReviewRequired?: boolean;
+  reviewReason?: string;
+  sfxCue?: string;
+  sfxKind?: SfxKind;
+  sfxPath?: string;
+  sfxUrl?: string;
+  ttsText?: string;                   // 含 [pause=0.25s] 的纯净分句口播稿
+  speechRate?: number;
+  subtitleSpecs?: SubtitleCueSpec[];  // <=12字短字幕 + 单一暗金高亮词
 }
 
 export interface StoryboardQualityReport {
@@ -163,6 +344,14 @@ export interface VideoStoryboard {
   sfxDrumPath?: string;
   sfxDrumUrl?: string;
   batchNumber?: number;       // 同一选题的第几批次（驱动跨批次文案/调色/配乐差异化）
+  // v5.0 五段式纪录片状态机全局元数据
+  stylePreset?: DocumentaryStylePreset;
+  factAnchorPack?: FactAnchorPack;
+  bgmArc?: BgmArcSegment[];
+  qaCriticReport?: QaCriticReport;
+  articleImages?: string[];   // 从新闻原文自动抓取的高清实拍配图候选 URL
+  sourceUrl?: string;         // 原始新闻链接
+  coverKicker?: string;       // 封面顶部反差角标（如「登顶英伟达榜」）
   scenes: SceneItem[];
 }
 
@@ -237,6 +426,9 @@ export interface AppSettings {
   llmApiBaseUrl?: string;         // 可选：OpenAI 兼容大模型接口（如 DeepSeek / 通义千问 / 豆包 / OpenAI）
   llmApiKey?: string;             // 可选：云端大模型 API Key（留空则自动走 Ollama 或零 API 事实引擎）
   llmApiModel?: string;           // 可选：云端大模型名称（如 deepseek-chat / qwen-plus / gpt-4o-mini）
+  imageApiBaseUrl?: string;       // 可选：OpenAI 兼容生图接口（如 SiliconFlow FLUX / OpenAI Images）
+  imageApiKey?: string;           // 可选：生图 API Key（留空时自动使用史料检索 + 统一暗金海图/蓝图动效）
+  imageApiModel?: string;         // 可选：生图模型（如 black-forest-labs/FLUX.1-schnell）
   defaultVoiceId: string;
   historyVoiceId: string;
   techVoiceId: string;

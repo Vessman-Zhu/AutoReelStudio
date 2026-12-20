@@ -65,13 +65,13 @@ function measureMp3DurationSeconds(filePath: string, fallbackTextLength: number)
       offset++;
     }
 
-    // 紧凑 0.18s 短视频呼吸气口，确保快切镜头零拖沓
+    // v6.0 紧凑 0.10s 快节奏气口，告别冷场拖沓
     if (frameCount > 5 && totalSeconds >= 1 && totalSeconds <= 180) {
-      return Number((totalSeconds + 0.18).toFixed(2));
+      return Number((totalSeconds + 0.1).toFixed(2));
     }
     const approx = buf.length / 6000;
     if (approx >= 1.2 && approx <= 120) {
-      return Number((approx + 0.18).toFixed(2));
+      return Number((approx + 0.1).toFixed(2));
     }
   } catch {
     // ignore
@@ -242,7 +242,10 @@ async function synthesizeWithMacSpeech(text: string, wavPath: string): Promise<b
 
 export async function synthesizeSceneAudio(params: {
   text: string;
+  ttsText?: string;
   subtitleText?: string;
+  speechRate?: number;
+  emotionLevel?: number;
   voiceId: string;
   outDir: string;
   fileStem: string;
@@ -256,12 +259,29 @@ export async function synthesizeSceneAudio(params: {
   fs.mkdirSync(params.outDir, { recursive: true });
   const mp3Path = path.join(params.outDir, `${params.fileStem}.mp3`);
 
-  // 口播文本专项分词与气口规范化（避免连贯词语、数字百分比被拆成两口气）；画面字幕保留精炼书面原貌
-  const spokenText = prepareTextForTts(params.text) || params.text;
+  // 严禁在词组内部把短 [pause] 转成逗号！仅 >= 0.45s 停顿保留句号，其余直接平滑去除
+  const rawForTts = (params.ttsText || params.text)
+    .replace(/\[pause\s*=\s*([0-9.]+)s?\]/gi, (_m, secStr) => {
+      const s = Number(secStr);
+      return Number.isFinite(s) && s >= 0.45 ? '。' : '';
+    })
+    .replace(/[，,]{2,}/g, '，')
+    .replace(/，。/g, '。');
+
+  const spokenText = prepareTextForTts(rawForTts) || params.text;
   const displayText = normalizeSubtitleDisplayText(params.subtitleText || params.text) || params.text;
 
-  // 语速 +4%：兼顾短视频紧凑节奏与中文词组清晰吐字，避免急促断词
-  const neuralOk = await synthesizeWithNeuralSpace(spokenText, params.voiceId, mp3Path, 4);
+  // 短视频爽利网感语速（默认 +8%~+14%，历史赛道保持稳重 +1%~+5%）
+  const dynamicRate =
+    typeof params.speechRate === 'number'
+      ? Math.max(-2, Math.min(16, Math.round((params.speechRate - 1) * 100) + 2))
+      : (params.emotionLevel ?? 3) >= 4
+      ? 10
+      : (params.emotionLevel ?? 3) <= 2
+      ? 2
+      : 6;
+
+  const neuralOk = await synthesizeWithNeuralSpace(spokenText, params.voiceId, mp3Path, dynamicRate);
   if (neuralOk) {
     const durationInSeconds = measureMp3DurationSeconds(mp3Path, spokenText.length);
     return {
@@ -325,7 +345,10 @@ export async function synthesizeAllScenes(
     const cleanSubtitle = normalizeSubtitleDisplayText(scene.subtitleText || scene.narration);
     const result = await synthesizeSceneAudio({
       text: scene.narration,
+      ttsText: scene.ttsText,
       subtitleText: cleanSubtitle,
+      speechRate: scene.speechRate,
+      emotionLevel: scene.emotionLevel,
       voiceId,
       outDir,
       fileStem: `shot_${i + 1}`,

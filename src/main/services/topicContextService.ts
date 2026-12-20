@@ -1,10 +1,13 @@
 import type { PillarId } from '../../shared/types';
 import { stripMediaEditorialNotes } from '../../shared/speechSubtitle';
+import { store } from '../store/db';
 
 export interface MetricFact {
   value: string;
   label: string;
   rawSnippet: string;
+  humanAnalogy?: string;
+  metaphorType?: 'weight' | 'reach' | 'endurance' | 'money' | 'speed';
 }
 
 export type FineSubDomain =
@@ -45,6 +48,9 @@ export interface TopicDossier {
   primaryMetric: MetricFact | null;
   factSentences: string[];  // 从摘要+原文抓取并去噪后的高信息密度事实句
   sourceArticleUsed: boolean;
+  resolvedSourceUrl?: string;
+  articleImages: string[];  // 从原文网页抓取的高清实拍配图候选 URL
+  highlights: string[];     // 原文挖出的王炸亮点（如「登顶英伟达 RoboLab」「5年投入30亿元」）
   sourceLabel: string;
   cleanSummary: string;
   keywords: string[];       // 面向实拍视频检索的精准英文关键词
@@ -64,14 +70,29 @@ const KNOWN_PLACES = [
 ];
 
 const KNOWN_ORGS = [
+  '北京人形', '优必选', '宇树科技', '宇树', '智元机器人', '智元', '傅利叶', '银河通用', '星动纪元', '众擎机器人',
   '清程极智', '华为昇腾', '昇腾', '华为', 'DeepSeek', '深度求索', '通义千问', '阿里', '腾讯',
-  '字节跳动', '宇树科技', '大唐集团', '中国大唐', '大唐', '国家电网', '南方电网', '国家能源集团',
+  '字节跳动', '大唐集团', '中国大唐', '大唐', '国家电网', '南方电网', '国家能源集团',
   '国电投', '华能', '华电', '中核', '中广核', '中国航天', '航天科技', '中国商飞', '中船',
   '比亚迪', '宁德时代', '中芯国际', '中芯', '寒武纪', '摩尔线程', '海光', '龙芯', '中科院',
+  '小米', '蔚来', '小鹏', '理想', '大疆', '影石', '科大讯飞', '百度', '联想', '中兴',
   '奥迪', '大众', '奔驰', '宝马', '波音', '空客', '三星', '台积电', '英伟达', 'OpenAI',
   'Anthropic', 'Google', '特斯拉', '美联储', '高田', '神户制钢', '丰田', '日产', '本田',
   '加州高铁局', '欧盟委员会',
 ];
+
+/** 绝不允许被误抽为产品型号/品牌主语的物理单位与通用缩写 */
+const UNIT_AND_ACRONYM_STOPWORDS = new Set([
+  'kg', 'g', 'mg', 't', 'lb', 'oz', 'mm', 'cm', 'dm', 'm', 'km', 'um', 'nm', 'pm',
+  'ms', 'ns', 'us', 's', 'sec', 'min', 'h', 'hr', 'hz', 'khz', 'mhz', 'ghz', 'thz',
+  'wh', 'kwh', 'mwh', 'gwh', 'twh', 'mah', 'ah', 'kw', 'mw', 'gw', 'tw', 'w', 'v', 'mv', 'kv', 'a', 'ma',
+  'gb', 'tb', 'mb', 'kb', 'pb', 'bps', 'kbps', 'mbps', 'gbps', 'tbps', 'flops', 'tflops', 'tops', 'token', 'tok',
+  'fps', 'ppi', 'dpi', 'hdr', 'sdr', 'rgb', 'led', 'oled', 'lcd', 'usb', 'hdmi', 'nfc', 'gps', 'lte',
+  'dof', 'mtbf', 'bom', 'roi', 'kpi', 'okr', 'erp', 'crm', 'ceo', 'cto', 'cfo', 'coo', 'ipo', 'pr', 'hr',
+  'ai', 'it', 'ip', 'id', 'os', 'ui', 'ux', 'vr', 'ar', 'mr', 'xr', 'ev', 'rv', 'suv', 'mpv',
+  'b2b', 'b2c', 'c2c', 'saas', 'paas', 'iaas', 'api', 'sdk', 'app', 'vip', 'pdf', 'ppt', 'nba', 'gdp', 'cpi', 'pmi',
+  'vs', 'pro', 'max', 'ultra', 'plus', 'mini', 'air', 'lite', 'se', 'gt', 'rs', 'hd', 'fhd', 'uhd', 'cn', 'en',
+]);
 
 const PUBLISHER_SUFFIX_REGEX =
   /\s*[-—|｜]\s*(?:国际新能源网|中国日报网|新华网|财联社|第一财经|凤凰网.*|东方财富网|观察者网|21财经|每日经济新闻|中国经济网|京报网|新浪网|IT之家|中新网|中新社|界面新闻|澎湃新闻|36氪|虎嗅|机器之心|量子位|BBC|DW\.com).*$/i;
@@ -80,7 +101,61 @@ const NEWS_LEAD_NOISE_REGEX =
   /^(?:(?:IT之家|中新社|中新网|新华社|财联社|澎湃新闻|界面新闻|央视新闻|环球网|参考消息)[^\u4e00-\u9fa5]{0,4}[\u4e00-\u9fa5]{0,8}?\d{1,2}\s*月\s*\d{1,2}\s*日(?:电|消息|讯)[：:，,\s]*(?:\([^)]{1,18}\)\s*)?)/i;
 
 const NOISE_SENTENCE_REGEX =
-  /求观众老爷|给点三连|一键三连|点个关注|你们的支持就是我|点击下方|关注公众号|扫码领取|广告合作|广告声明|节省甄选时间|结果仅供参考|所有文章均包含本声明|用于传递更多信息|现汇率约合|免责声明|版权归属|未经授权|责任编辑|编辑[：:]|记者[：:]|本文来源|原标题[：:]|延伸阅读|相关阅读|点击查看|下载客户端|扣子搜|评论区留言|转发抽奖|打开APP|图源[：:]/i;
+  /求观众老爷|给点三连|一键三连|点个关注|你们的支持就是我|点击下方|关注公众号|扫码领取|广告合作|广告声明|节省甄选时间|结果仅供参考|所有文章均包含本声明|用于传递更多信息|现汇率约合|免责声明|版权归属|未经授权|责任编辑|编辑[：:]|记者[：:]|本文来源|原标题[：:]|延伸阅读|相关阅读|点击查看|下载客户端|扣子搜|评论区留言|转发抽奖|打开APP|图源[：:]|如图所示|见下图|上图所示|此前报道|往期回顾|欢迎在评论区|点击关注|软媒旗下网站|软媒旗下软件|爱科技，爱这里|最会买|魔方\s*最会买|线索投递/i;
+
+const DANGLING_END_REGEX =
+  /(?:支撑|带动|推动|实现|达到|提供|打造|构建|成为|突破|涵盖|包括|助力|促进|引领|服务|覆盖|满足|解决|提升|降低|形成|开展|加快|深化|加强|持续|进一步|不断|有效|充分|其中|同时|并且|以及|或者|但是|然而|因为|所以|因此|通过|依托|基于|围绕|针对|关于|对于|随着|按照|根据|凭借|依靠|利用|采用|使用|搭载|配置|用于|属于|具有|拥有|包含|涉及|面临|处于|位于|来到|进入|走向|迈向|开启|启动|完成|进行|推进|落实|完善|优化|强化|扩大|提高|增强|改善|保障|确保|坚持|全面|深入|积极|稳步|已经|正在|将要|将会|即将|拟于|计划|预计|有望|宣布|介绍|表示|透露|指出|强调|称|中|的|地|得|与|和|及|并|将|把|被|让|为|向|对|从|在|以|于|至|到|时|分)$/;
+
+/**
+ * 清理被 RSS 摘要截断留下的半截悬空尾巴（如 "我国可再生能源发电量达4.2万亿千瓦时，支撑" -> "我国可再生能源发电量达4.2万亿千瓦时"）
+ */
+export function trimDanglingTruncatedClause(sentence: string): string {
+  let s = sentence.replace(/(?:\.{2,}|…+)\s*$/, '').replace(/[，,；;：:\s]+$/, '').trim();
+  if (!s) return '';
+
+  // 循环检查最后一个逗号后的短尾巴：若是截断悬空词或 <=4 字无完整谓宾短残片，直接回退到逗号前
+  for (let guard = 0; guard < 3; guard++) {
+    const lastComma = Math.max(s.lastIndexOf('，'), s.lastIndexOf(','), s.lastIndexOf('；'));
+    if (lastComma < 10) break;
+    const tail = s.slice(lastComma + 1).trim();
+    if (DANGLING_END_REGEX.test(tail) || (tail.length <= 4 && !/[。！？!?]$/.test(tail))) {
+      s = s.slice(0, lastComma).trim();
+      continue;
+    }
+    break;
+  }
+
+  // 如果整句无逗号却以明显悬空及物动词/介词结尾，判为截断残句直接丢弃
+  if (DANGLING_END_REGEX.test(s)) return '';
+  return s;
+}
+
+/**
+ * 清除句首孤立的新闻发稿时间戳（如 "12月18日15时10分，"、"北京时间12月18日，"），
+ * 防止字幕与口播出现 "先看最核心的事实：12月18日15时10分" 这类无意义残句
+ */
+export function stripLeadingTimestamp(text: string): string {
+  return text
+    .replace(
+      /^(?:北京时间|当地时间|据报道|据悉|近日|日前|昨日|今日|今天上午|今天下午|今晨|今晚)?\s*(?:(?:19|20)\d{2}\s*年\s*)?\d{1,2}\s*月\s*\d{1,2}\s*日(?:\s*\d{1,2}\s*[时点:：]\s*\d{0,2}\s*分?)?(?:许|左右)?\s*[，,：:\s]*/i,
+      ''
+    )
+    .replace(/^(?:今天|昨日|日前|近日|最新消息|最新进展)[，,：:\s]+/, '')
+    .trim();
+}
+
+/**
+ * 判断句子是否包含真正有信息量的量化指标（排除纯日期/钟点如 "12月18日15时10分"）
+ */
+export function hasRealQuantitativeMetric(text: string): boolean {
+  const withoutDates = text
+    .replace(/(?:19|20)\d{2}\s*年(?:\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?)?/g, '')
+    .replace(/\d{1,2}\s*月\s*\d{1,2}\s*日/g, '')
+    .replace(/\d{1,2}\s*[时点:：]\s*\d{1,2}\s*分?/g, '');
+  return /\d+(?:\.\d+)?\s*(?:%|％|倍|万|亿|千|百|MW|GW|kW|kWh|MWh|GWh|Token\/s|tok\/s|km\/h|km|公里|米|纳米|nm|毫秒|秒|小时|年|天|张|卡|台|座|次|美元|元|吨|千瓦|兆瓦|吉瓦|GB|TB)/i.test(
+    withoutDates
+  );
+}
 
 /**
  * 边界安全的短标题生成：绝不把英文型号或数字单位从中间截断（如防止 `1321 Token/s` 被截成 `1321 Tok`）
@@ -239,15 +314,17 @@ function splitIntoFactSentences(text: string): string[] {
   if (!cleaned) return [];
   const rawParts = cleaned
     .split(/[。！？!?\n]+/)
-    .map((s) => s.replace(/^[\s，,；;：:·\-—]+/, '').trim())
-    .filter((s) => s.length >= 10 && s.length <= 130);
+    .map((s) => trimDanglingTruncatedClause(stripLeadingTimestamp(s.replace(/^[\s，,；;：:·\-—]+/, '').trim())))
+    .filter((s) => s.length >= 14 && s.length <= 160);
 
   const unique: string[] = [];
   const seen = new Set<string>();
   for (const part of rawParts) {
     if (NOISE_SENTENCE_REGEX.test(part)) continue;
+    // 跳过仅剩时间/地点没有谓语动作的残句
+    if (/^\d{1,2}月\d{1,2}日/.test(part) && part.length < 22) continue;
     const norm = part.replace(/[\s，,、。；;：:]/g, '').toLowerCase();
-    if (norm.length < 8 || seen.has(norm)) continue;
+    if (norm.length < 10 || seen.has(norm)) continue;
     seen.add(norm);
     unique.push(part);
   }
@@ -279,17 +356,81 @@ function extractParagraphsFromHtml(html: string): string[] {
   return paragraphs;
 }
 
+function extractArticleImageUrls(html: string, baseUrl: string): string[] {
+  const withoutChrome = html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+    .replace(/<header[\s\S]*?<\/header>/gi, ' ')
+    .replace(/<footer[\s\S]*?<\/footer>/gi, ' ')
+    .replace(/<nav[\s\S]*?<\/nav>/gi, ' ');
+
+  // 优先从文章正文容器截取（避免非贪婪 </div> 被 IT之家 等内层 div 提前截断！）
+  const articleMatch = withoutChrome.match(/<article\b[^>]*>([\s\S]*?)<\/article>/i);
+  let scope = articleMatch ? articleMatch[1] : withoutChrome;
+  const paraStart = withoutChrome.search(/id=["'](?:paragraph|article|content|post_content)["']/i);
+  if (!articleMatch && paraStart >= 0) {
+    const tail = withoutChrome.slice(paraStart);
+    const stopIdx = tail.search(/class=["'](?:post_author|related_post|related|comment|share|ad-tips|soft-footer|footer)/i);
+    scope = stopIdx > 100 ? tail.slice(0, stopIdx) : tail.slice(0, 12000);
+  }
+
+  const BAD_IMG_PATTERN =
+    /(?:logo|icon|avatar|emoji|sprite|qrcode|qr_|wx_code|wechat|banner_ad|ads?\/|pixel|tracker|button|arrow|loading|placeholder|blank\.|spacer\.|1x1|favicon|\.svg(?:\?|$)|\.gif(?:\?|$)|lazy|grey\.png)/i;
+
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  // 先显式捕获 IT之家 newsuploadfiles 高清原图直链
+  for (const m of scope.matchAll(/https?:\/\/img\.ithome\.com\/newsuploadfiles\/[^"'\s)<>]+/gi)) {
+    const abs = m[0];
+    const norm = abs.split('?')[0].toLowerCase();
+    if (!seen.has(norm) && !BAD_IMG_PATTERN.test(abs)) {
+      seen.add(norm);
+      urls.push(abs);
+    }
+  }
+  const imgTags = [...scope.matchAll(/<img\b([^>]+)>/gi)];
+  for (const m of imgTags) {
+    const attrs = m[1] ?? '';
+    const pickAttr = (name: string) => {
+      const am = attrs.match(new RegExp(`${name}\\s*=\\s*["']([^"']+)["']`, 'i'));
+      return am?.[1]?.trim();
+    };
+    let src = pickAttr('data-original') || pickAttr('data-src') || pickAttr('src') || '';
+    if (!src) continue;
+    if (src.startsWith('data:')) continue;
+    if (src.startsWith('//')) src = `https:${src}`;
+    try {
+      const abs = new URL(src, baseUrl).toString();
+      if (!/^https?:\/\//i.test(abs)) continue;
+      if (BAD_IMG_PATTERN.test(abs)) continue;
+      // 跳过明显小于 320px 的缩略图标
+      const wAttr = Number(pickAttr('width') ?? 0);
+      const hAttr = Number(pickAttr('height') ?? 0);
+      if ((wAttr > 0 && wAttr < 320) || (hAttr > 0 && hAttr < 220)) continue;
+      const norm = abs.split('?')[0].toLowerCase();
+      if (seen.has(norm)) continue;
+      seen.add(norm);
+      urls.push(abs);
+      if (urls.length >= 6) break;
+    } catch {
+      // ignore invalid url
+    }
+  }
+  return urls.slice(0, 6);
+}
+
 /**
- * 抓取原文网页中的高价值事实句（超时 4.5s，失败静默降级，绝不阻塞主流程）
+ * 抓取原文网页中的高价值事实句与正文高清配图（超时 5s，失败静默降级，绝不阻塞主流程）
  */
-async function fetchArticleFactSentences(url?: string): Promise<string[]> {
-  if (!url || !/^https?:\/\//i.test(url)) return [];
+async function fetchArticleContent(url?: string): Promise<{ sentences: string[]; images: string[] }> {
+  if (!url || !/^https?:\/\//i.test(url)) return { sentences: [], images: [] };
   // B站短链与视频页为 SPA，HTML 正文无新闻段落，直接跳过
-  if (/b23\.tv|bilibili\.com|news\.google\.com/i.test(url)) return [];
+  if (/b23\.tv|bilibili\.com|news\.google\.com/i.test(url)) return { sentences: [], images: [] };
 
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4500);
+    const timer = setTimeout(() => controller.abort(), 5000);
     const res = await fetch(url, {
       signal: controller.signal,
       headers: {
@@ -299,33 +440,120 @@ async function fetchArticleFactSentences(url?: string): Promise<string[]> {
       redirect: 'follow',
     });
     clearTimeout(timer);
-    if (!res.ok) return [];
+    if (!res.ok) return { sentences: [], images: [] };
     const contentType = res.headers.get('content-type') ?? '';
-    if (!/html|text/i.test(contentType)) return [];
+    if (!/html|text/i.test(contentType)) return { sentences: [], images: [] };
 
     const buf = Buffer.from(await res.arrayBuffer());
     const html = buf.toString('utf-8');
     // 若检测到明显 GBK 乱码且替换字符过多，放弃避免污染文案
     const replacementCount = (html.match(/\uFFFD/g) ?? []).length;
-    if (replacementCount > 20) return [];
+    if (replacementCount > 20) return { sentences: [], images: [] };
 
     const paragraphs = extractParagraphsFromHtml(html);
     const sentences: string[] = [];
     for (const p of paragraphs) {
       sentences.push(...splitIntoFactSentences(p));
     }
-    return sentences.slice(0, 14);
+    const images = extractArticleImageUrls(html, res.url || url);
+    return { sentences: sentences.slice(0, 14), images };
   } catch {
-    return [];
+    return { sentences: [], images: [] };
   }
 }
 
 /**
- * 抽取带上下文语义标签的真实数字与指标（支持 Token/s、MW/GW、亿美元、万公里、张卡、倍、% 等）
+ * 通用「参数人话翻译器」（对标何同学/影视飓风/小Lin说）：
+ * 把冰冷数字瞬间转化为观众大脑能直接“看见”的日常参照物！
  */
+export function humanizeMetric(
+  compactVal: string,
+  around: string
+): { humanAnalogy: string; metaphorType: 'weight' | 'reach' | 'endurance' | 'money' | 'speed' } | undefined {
+  const numMatch = compactVal.match(/(\d+(?:\.\d+)?)/);
+  const num = numMatch ? Number(numMatch[1]) : 0;
+
+  if (/kg|公斤|千克/i.test(compactVal) && num > 0) {
+    const kg = /kg|公斤|千克/i.test(compactVal) ? num : 0;
+    if (kg >= 8 && kg <= 15) return { humanAnalogy: '≈ 1整箱矿泉水', metaphorType: 'weight' };
+    if (kg > 15 && kg <= 30) return { humanAnalogy: `≈ ${Math.round(kg * 2)}斤重物`, metaphorType: 'weight' };
+    if (kg > 30) return { humanAnalogy: `≈ ${(kg / 60).toFixed(1)}个成年人`, metaphorType: 'weight' };
+    return { humanAnalogy: `≈ ${Math.round(kg * 2)}斤`, metaphorType: 'weight' };
+  }
+  if (/千小时级/.test(compactVal)) {
+    return { humanAnalogy: '≈ 连干41天不宕机', metaphorType: 'endurance' };
+  }
+  if (/万小时级/.test(compactVal)) {
+    return { humanAnalogy: '≈ 全年无休扛416天', metaphorType: 'endurance' };
+  }
+  if (/小时/.test(compactVal) && num >= 100 && !/GPU/i.test(around)) {
+    return { humanAnalogy: `≈ 连续${Math.round(num / 24)}天不停机`, metaphorType: 'endurance' };
+  }
+  if (/小时/.test(compactVal) && /GPU/i.test(around)) {
+    return { humanAnalogy: '≈ 百卡昼夜连跑42天', metaphorType: 'speed' };
+  }
+  if (/米/.test(compactVal) && !/公里|纳米|mm|cm/.test(compactVal) && num > 0) {
+    if (num >= 1.7 && num <= 2.4) return { humanAnalogy: '≈ 举手过头顶作业圈', metaphorType: 'reach' };
+    return { humanAnalogy: `≈ ${num}米立体空间`, metaphorType: 'reach' };
+  }
+  if (/亿元|亿美元|亿/.test(compactVal) && num > 0 && /投入|投资|补贴|预算|砸|生态|资助|成本/.test(around)) {
+    if (/5\s*年/.test(around) && num >= 10) {
+      return { humanAnalogy: `≈ 每天砸${Math.round((num * 10000) / (5 * 365))}万元`, metaphorType: 'money' };
+    }
+    return { humanAnalogy: `真金白银${compactVal}`, metaphorType: 'money' };
+  }
+  if (/Token\/s|tok\/s/i.test(compactVal) && num >= 200) {
+    return { humanAnalogy: `≈ 1秒吐${Math.max(1, Math.round(num / 600))}页A4纸`, metaphorType: 'speed' };
+  }
+  return undefined;
+}
+
+function extractViralHighlights(sentences: string[]): string[] {
+  const hits: string[] = [];
+  for (const s of sentences) {
+    if (/登顶|全球榜|榜单|第一梯队|冠军|世界第一|突破纪录|投入\s*\d+\s*亿|生态资源|算力扶持|共生计划/.test(s)) {
+      hits.push(s);
+    }
+  }
+  return hits.slice(0, 4);
+}
+
+function resolveAutoSourceUrlFromCache(cleanTopic: string, explicitUrl?: string): string | undefined {
+  if (explicitUrl && /^https?:\/\//i.test(explicitUrl)) return explicitUrl;
+  try {
+    const cached = store.getCachedTopics?.() ?? [];
+    const norm = (s: string) => s.replace(/[\s，,。；;：:！？!?“”"‘'’「」《》\-—丨|｜]/g, '').toLowerCase();
+    const target = norm(cleanTopic);
+    if (target.length < 6) return undefined;
+    const targetBigrams = new Set<string>();
+    for (let i = 0; i < target.length - 1; i++) targetBigrams.add(target.slice(i, i + 2));
+
+    let bestUrl: string | undefined;
+    let bestScore = 0;
+    for (const item of cached) {
+      if (!item.url || !/^https?:\/\//i.test(item.url)) continue;
+      const cand = norm(item.title || '');
+      if (cand === target) return item.url;
+      let hit = 0;
+      for (let i = 0; i < cand.length - 1; i++) {
+        if (targetBigrams.has(cand.slice(i, i + 2))) hit++;
+      }
+      const ratio = hit / Math.max(1, Math.min(target.length - 1, cand.length - 1));
+      if (ratio >= 0.72 && ratio > bestScore) {
+        bestScore = ratio;
+        bestUrl = item.url;
+      }
+    }
+    return bestUrl;
+  } catch {
+    return undefined;
+  }
+}
+
+    // 保留现有位置（下方将 humanAnalogy 挂载进 results）
 function extractMetricsWithContext(text: string): MetricFact[] {
   const regex =
-    /(?:[$￥]?\d+(?:\.\d+)?\s*(?:Token\/s|tokens\/s|tok\/s|TFLOPS|TOPS|GB\/s|TB\/s|Gbps|Mbps|MW|GW|kW|GWh|MWh|kWh|nm|纳米|千瓦时|万千瓦|亿千瓦时|兆瓦|吉瓦|万公里|公里|km\/h|万人|万亿|亿元|亿美元|万美元|亿|万亩|万|%|毫秒|秒|年|余年|载|倍|座|套|颗|张|台|艘|坊|次|米)|(?:[一二两三四五六七八九十百千万余]{2,6}(?:余年|年|载|余次|次|万公里|公里|亿美元|亿元|亿|万亩|万|倍|座|艘|坊)))/gi;
+    /(?:[$￥]?\d+(?:\.\d+)?\s*(?:Token\/s|tokens\/s|tok\/s|TFLOPS|TOPS|GB\/s|TB\/s|Gbps|Mbps|MW|GW|kW|GWh|MWh|kWh|nm|纳米|万亿千瓦时|亿千瓦时|千瓦时|万千瓦|兆瓦|吉瓦|万公里|公里|km\/h|kg|公斤|千克|吨|万人|万亿|亿元|亿美元|万美元|亿|万亩|万|%|％|毫秒|千小时级?|百小时|万小时|小时|自由度|DoF|牛米|N·m|年|余年|载|倍|座|套|颗|张|台|艘|坊|次|米|mm|cm)|(?:千小时级|万小时级|百小时级|[一二两三四五六七八九十百千万余]{2,6}(?:余年|年|载|余次|次|万公里|公里|亿美元|亿元|亿|万亩|万|倍|座|艘|坊|小时级?)))/gi;
 
   const results: MetricFact[] = [];
   const seenVal = new Set<string>();
@@ -333,20 +561,20 @@ function extractMetricsWithContext(text: string): MetricFact[] {
 
   while ((match = regex.exec(text)) !== null) {
     const rawVal = match[0].replace(/\s+/g, ' ').trim();
-    const compactVal = rawVal.replace(/\s+(?=[^\w/])/g, '');
+    const compactVal = rawVal.replace(/\s+(?=[^\w/])/g, '').replace(/\s+(kg|mm|cm|nm|ms|MW|GW|kW|km|DoF)/i, '$1');
     if (seenVal.has(compactVal.toLowerCase())) continue;
 
-    // 过滤纯年份日期如 "2026年" 或泛称词如 "一百年"/"千年"/"百年" 单独无具体对象时优先让位给具体数字
+    // 过滤纯年份日期如 "2026年" 或泛称词如 "一万" 单独无具体对象时优先让位给具体数字
     if (/^(?:19|20)\d{2}年$/.test(compactVal)) continue;
     if (/^(?:十万|百万|千万|亿万|一万)$/.test(compactVal)) continue;
 
     seenVal.add(compactVal.toLowerCase());
-    const start = Math.max(0, match.index - 14);
+    const start = Math.max(0, match.index - 16);
     const end = Math.min(text.length, match.index + match[0].length + 14);
     const around = text.slice(start, end).replace(/\s+/g, ' ').trim();
 
     const before = text
-      .slice(Math.max(0, match.index - 10), match.index)
+      .slice(Math.max(0, match.index - 12), match.index)
       .split(/[，,。！？!?\s：:；;]/)
       .pop()
       ?.trim() ?? '';
@@ -358,23 +586,40 @@ function extractMetricsWithContext(text: string): MetricFact[] {
     let label = '';
     if (/Token\/s|tok\/s/i.test(compactVal)) label = '单请求实测推理速度';
     else if (/毫秒/.test(compactVal)) label = '单Token生成耗时';
+    else if (/kg|公斤|千克/i.test(compactVal) && /负载|举|提|搬|重/.test(around)) label = '单臂最高负载';
+    else if (/kg|公斤|千克/i.test(compactVal)) label = before.replace(/达|为|约|最高/, '').slice(0, 10) || '负载/重量';
+    else if (/小时级?/.test(compactVal) && /无故障|MTBF|连续/.test(around)) label = '平均无故障时间';
+    else if (/米/.test(compactVal) && /覆盖|作业|臂展|工作空间/.test(around)) label = '全空间作业覆盖';
     else if (/张/.test(compactVal) && /昇腾|卡|GPU|NPU|芯片/i.test(around)) label = '单机加速卡配置';
     else if (/MW|GW|千瓦|兆瓦|吉瓦/i.test(compactVal)) label = '核准装机容量';
-    else if (/%/.test(compactVal) && /通胀|CPI|涨|跌|占比|降/i.test(around)) label = before || after || '核心同比变化';
+    else if (/%|％/.test(compactVal) && /通胀|CPI|涨|跌|占比|降/i.test(around)) label = before || after || '核心同比变化';
     else if (/地震/.test(around) && /次/.test(compactVal)) label = '历经地震实测';
     else if (/孤守|驻扎/.test(around) && /年/.test(compactVal)) label = '孤军守土跨度';
-    else if (before.length >= 2 && before.length <= 10) label = `${before}${after.length <= 5 ? after : ''}`;
+    else if (before.length >= 2 && before.length <= 10) label = before.replace(/(?:最高|达到|高达|可达|超过|约为|达|为|约|覆盖)$/, '') || before;
     else if (after.length >= 2 && after.length <= 10) label = after;
     else label = '关键实测指标';
 
+    const humanized = humanizeMetric(compactVal, around);
     results.push({
       value: compactVal,
-      label: label.replace(/^[的在由向对为与和]+/, '').slice(0, 14) || '核心指标',
+      label: label.replace(/^[的在由向对为与和]+/, '').slice(0, 12) || '核心指标',
       rawSnippet: around,
+      humanAnalogy: humanized?.humanAnalogy,
+      metaphorType: humanized?.metaphorType,
     });
   }
 
-  return results;
+  // 优先级重排：带明确单位数值（如 11kg、2米、54.9%、1321 Token/s）优先排在最前
+  return results.sort((a, b) => {
+    const score = (m: MetricFact) => {
+      let s = 0;
+      if (/\d/.test(m.value)) s += 6;
+      if (/kg|Token\/s|MW|GW|%|％|亿|万|倍|小时|米/i.test(m.value)) s += 4;
+      if (m.label && m.label !== '关键实测指标' && m.label !== '核心指标') s += 3;
+      return s;
+    };
+    return score(b) - score(a);
+  });
 }
 
 /**
@@ -386,33 +631,62 @@ function extractEntities(cleanTopic: string, summary: string, orgs: string[], pl
   const add = (e: string) => {
     const s = e.trim();
     if (!s || s.length < 2) return;
+    if (UNIT_AND_ACRONYM_STOPWORDS.has(s.toLowerCase())) return;
+    // 剔除纯数字结尾被截取出来的物理单位（如单独出现的 "kg" / "ms"）
+    if (/^[a-z]{1,3}$/.test(s) && !/^(?:ai|5g|6g)$/i.test(s)) return;
     if (!found.some((x) => x.toLowerCase() === s.toLowerCase())) {
       found.push(s);
     }
   };
 
-  // 1. 英文/数字混合产品型号（如 DeepSeek-V4.1-Flash、C919、950DT、EAST、GPT-5）
-  const modelMatches = combined.match(/(?:华为|昇腾|神舟|长征|嫦娥|天宫|复兴号|九章|祖冲之)?\s*[A-Za-z][A-Za-z0-9._-]{1,24}|(?:华为|昇腾|神舟|长征|嫦娥)\s*\d+[A-Za-z]*/g) ?? [];
-  for (const m of modelMatches) {
-    if (/^(?:Token|MW|GW|kW|CPI|GDP|AI|IT|APP|VIP|PDF|PPT|USB|LED|NBA)$/i.test(m.trim())) continue;
-    add(m.replace(/\s+/g, ' '));
+  // 1. 已知机构优先（确保「北京人形」等主体排在最前）
+  for (const o of orgs) add(o);
+
+  // 2. 中文产品名 + 版本号型号（优先精准命中专名，严禁把「机器人天轶3.0」截成「器人天轶3.0」！）
+  const knownZhModels =
+    combined.match(/(?:天轶|天工|星河|灵犀|猎鹰|鸿蒙|问界|智界|享界|鲲鹏|飞腾|蛟龙|奋斗者|麒麟|乾坤|盘古|豆包|千问|文心|混元|星火)\s*(?:V?\d+\.\d+(?:\.\d+)?|[A-Z]\d+(?:\.\d+)?)/g) ??
+    [];
+  for (const zm of knownZhModels) {
+    add(zm.replace(/\s+/g, ' ').trim());
+  }
+  if (knownZhModels.length === 0) {
+    const zhModelMatches =
+      combined.match(/[\u4e00-\u9fa5]{2,4}\s*(?:V?\d+\.\d+(?:\.\d+)?|[A-Z]\d+(?:\.\d+)?)/g) ?? [];
+    for (const zm of zhModelMatches) {
+      const cleaned = zm
+        .replace(/^(?:.*?(?:机器人|发布|推出|最新款|新款|旗下|型号|代号))/, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (cleaned.length >= 3 && cleaned.length <= 12) add(cleaned);
+    }
   }
 
-  // 2. 书名号/引号中的核心对象（如 《天工开物》、「安西白发军」）
+  // 3. 英文/数字混合产品型号（排除紧跟数字后的纯单位如 11kg、200nm）
+  const modelRe = /(?:华为|昇腾|神舟|长征|嫦娥|天宫|复兴号|九章|祖冲之)?\s*[A-Za-z][A-Za-z0-9._-]{1,24}|(?:华为|昇腾|神舟|长征|嫦娥)\s*\d+[A-Za-z]*/g;
+  let mm: RegExpExecArray | null;
+  while ((mm = modelRe.exec(combined)) !== null) {
+    const raw = mm[0].trim();
+    const prevChar = mm.index > 0 ? combined[mm.index - 1] : '';
+    // 如果紧挨在数字后面，说明是数字单位（如 11kg、100ms、7nm），直接跳过！
+    if (/\d/.test(prevChar)) continue;
+    if (UNIT_AND_ACRONYM_STOPWORDS.has(raw.toLowerCase())) continue;
+    add(raw.replace(/\s+/g, ' '));
+  }
+
+  // 4. 书名号/引号中的核心对象（如 《天工开物》、「万物生」）
   const quoted = combined.match(/[《「“]([^》」”]{2,18})[》」”]/g) ?? [];
   for (const q of quoted) {
     add(q.replace(/[《》「」“”]/g, ''));
   }
 
-  // 3. 已知机构与地名
-  for (const o of orgs) add(o);
-  for (const p of places) add(p);
-
-  // 4. 历史/科技高频专有词
+  // 5. 历史/科技高频专有词
   const specialTerms = combined.match(
-    /安西白发军|安西都护府|安西军|绿电直连|榫卯斗拱|水密隔舱|鱼嘴分水|飞沙堰|宝瓶口|活字印刷|水运仪象台|青铜神树|黄金面具|黄金面罩|特高压|可控核聚变|具身智能|人形机器人|月背采样|开源大模型|超级推理|超高速推理|加州高铁|铁锈带|财阀经济|731部队|大辛庄遗址|商代城址|莫高窟|刺桐港|京杭大运河|天工开物|永乐大典/g
+    /安西白发军|安西都护府|安西军|绿电直连|榫卯斗拱|水密隔舱|鱼嘴分水|飞沙堰|宝瓶口|活字印刷|水运仪象台|青铜神树|黄金面具|黄金面罩|特高压|可控核聚变|具身智能|轮式人形机器人|人形机器人|开物工具链|灵巧手|月背采样|开源大模型|超级推理|超高速推理|加州高铁|铁锈带|财阀经济|731部队|大辛庄遗址|商代城址|莫高窟|刺桐港|京杭大运河|天工开物|永乐大典/g
   ) ?? [];
   for (const s of specialTerms) add(s);
+
+  // 6. 已知地名
+  for (const p of places) add(p);
 
   return found.slice(0, 10);
 }
@@ -461,17 +735,32 @@ function inferSubjectAndAction(
     return { subject: `${titleOrgs[0]}与${titleOrgs[1]}`, eventAction };
   }
 
-  // 3. 机构 + 泛化项目词（如「大唐绿电直连项目」）
+  // 3. 机构 + 泛化项目词（仅当项目词出现在标题中时才拼接，避免正文提到「标杆项目」把「北京人形」拼成「北京人形具身智能项目」！）
   const leadOrg = titleOrgs[0] ?? orgs[0];
-  const generic = GENERIC_PROJECT_TERMS.find((t) => combined.includes(t));
-  if (leadOrg && generic) {
-    const suffix = /项目/.test(combined) ? '项目' : /方案/.test(combined) ? '方案' : /工程/.test(combined) ? '工程' : '';
+  const generic = GENERIC_PROJECT_TERMS.find((t) => cleanTopic.includes(t));
+  if (leadOrg && generic && !leadOrg.includes(generic.slice(0, 2)) && /项目|工程|示范/.test(cleanTopic)) {
+    const suffix = /项目/.test(cleanTopic) ? '项目' : /工程/.test(cleanTopic) ? '工程' : '';
     return { subject: `${leadOrg}${generic}${suffix}`, eventAction };
   }
-  if (leadOrg) return { subject: leadOrg, eventAction };
+  if (leadOrg) {
+    return { subject: leadOrg, eventAction };
+  }
 
-  // 4. 型号实体（如 C919 / EAST）
-  const model = entities.find((e) => /[A-Za-z0-9]/.test(e) && e.length <= 20);
+  // 4. 通用中文主语提取（核心动作动词前 2~8 字），优先于兜底型号，彻底杜绝把参数单位当成主角！
+  const verbMatch = mainClause.match(/^([\u4e00-\u9fa5A-Za-z0-9]{2,8}?)(?:发布|推出|宣布|正式|上线|开源|量产|交付|亮相|建成|获批|突破|刷新|揭晓|打造)/);
+  if (verbMatch?.[1] && !/^(?:最新|重磅|今天|刚刚|正式|我国|中国|全球|世界)$/.test(verbMatch[1])) {
+    return { subject: verbMatch[1], eventAction };
+  }
+
+  // 4. 明确型号实体（绝不包含物理单位）
+  const model = entities.find(
+    (e) =>
+      /[A-Za-z0-9]/.test(e) &&
+      e.length >= 3 &&
+      e.length <= 20 &&
+      !UNIT_AND_ACRONYM_STOPWORDS.has(e.toLowerCase()) &&
+      !/^\d/.test(e)
+  );
   if (model) return { subject: model, eventAction };
 
   // 5. 地名（只取一个，绝不拼接「美国与加州」这种无意义组合）
@@ -482,12 +771,12 @@ function inferSubjectAndAction(
 const FILLER_CLAUSE_REGEX = /我们?|做了一期|这期视频|视频里|朋友们|观众|三连|关注|正好借着|带着看完/;
 
 /**
- * 当事实句不足时，将超长单句按逗号分组拆为多条独立事实（每组 ≤44 字），供不同镜头递进引用
+ * 当事实句不足时，仅对超长复合段（>90字）按语义逗号分组合并为完整句子，绝不把正常句子切碎
  */
 function expandLongFactSentences(sentences: string[]): string[] {
   const out: string[] = [];
   for (const s of sentences) {
-    if (s.length <= 44) {
+    if (s.length <= 90) {
       out.push(s);
       continue;
     }
@@ -498,7 +787,7 @@ function expandLongFactSentences(sentences: string[]): string[] {
     let buf = '';
     for (const c of clauses) {
       const next = buf ? `${buf}，${c}` : c;
-      if (next.length > 44 && buf) {
+      if (next.length > 72 && buf.length >= 20) {
         out.push(buf);
         buf = c;
       } else {
@@ -507,19 +796,19 @@ function expandLongFactSentences(sentences: string[]): string[] {
     }
     if (buf) out.push(buf);
   }
-  return out.filter((x) => x.length >= 10);
+  return out.filter((x) => x.length >= 14);
 }
 
 function inferKeywordsForSubDomain(subDomain: FineSubDomain, combined: string): string[] {
   const map: Record<FineSubDomain, string[]> = {
-    'ai-inference-model': ['server', 'technology', 'data', 'code', 'office', 'night', 'light', 'city'],
-    'chip-semiconductor': ['technology', 'server', 'circuit', 'microchip', 'factory', 'light', 'night', 'office'],
-    'robotics-embodied': ['robot', 'factory', 'technology', 'industrial', 'light', 'office', 'city', 'future'],
-    'green-grid-power': ['solar', 'wind', 'energy', 'sky', 'clouds', 'mountain', 'aerial', 'sunset'],
-    'ev-battery-auto': ['car', 'highway', 'factory', 'technology', 'city', 'night', 'solar', 'aerial'],
-    'aerospace-deepsea': ['rocket launch', 'space', 'earth orbit', 'moon', 'satellite', 'stars', 'ocean', 'night'],
-    'rail-bridge-infra': ['train', 'bridge', 'highway', 'construction', 'mountain', 'aerial', 'china', 'sunset'],
-    'quantum-fusion-science': ['technology', 'light', 'science', 'server', 'energy', 'night', 'future', 'stars'],
+    'ai-inference-model': ['server', 'data', 'code', 'technology', 'circuit'],
+    'chip-semiconductor': ['circuit', 'microchip', 'server', 'technology', 'factory'],
+    'robotics-embodied': ['robot', 'robotic', 'automation', 'factory', 'industrial'],
+    'green-grid-power': ['solar', 'wind', 'energy', 'power plant', 'transmission'],
+    'ev-battery-auto': ['electric car', 'car factory', 'highway', 'battery'],
+    'aerospace-deepsea': ['rocket launch', 'space', 'earth orbit', 'satellite'],
+    'rail-bridge-infra': ['train', 'bridge', 'highway', 'construction'],
+    'quantum-fusion-science': ['science', 'laboratory', 'technology', 'energy'],
     'archaeology-ruins': ['china', 'mountain', 'fog', 'architecture', 'river', 'temple', 'sunset', 'sky'],
     'ancient-architecture-tech': ['chinese', 'temple', 'architecture', 'river', 'water', 'china', 'sunrise', 'lantern'],
     'historical-military-figure': ['mountain', 'sunset', 'clouds', 'desert', 'china', 'fog', 'fire', 'sky'],
@@ -541,6 +830,32 @@ function inferKeywordsForSubDomain(subDomain: FineSubDomain, combined: string): 
 }
 
 /**
+ * 判断候选句是否只是标题复读（如 Google News RSS 摘要里常见 "视频丨原标题 媒体名"），
+ * 若无实质新增事实信息则剔除，防止镜头2出现 "先把最核心的事件讲清楚：视频丨原标题"
+ */
+function isHeadlineEcho(sentence: string, cleanTopic: string): boolean {
+  const normSent = sentence.replace(/[\s，,。；;：:！？!?“”"‘'’「」《》\-—丨|｜]/g, '').toLowerCase();
+  const normTopic = cleanTopic.replace(/[\s，,。；;：:！？!?“”"‘'’「」《》\-—丨|｜]/g, '').toLowerCase();
+  if (!normSent || !normTopic) return false;
+  if (normSent === normTopic) return true;
+  if (normSent.includes(normTopic) && normSent.length - normTopic.length < 14) return true;
+  if (normTopic.includes(normSent)) return true;
+
+  // 计算二元组重叠率：超过 62% 且未贡献足够新信息则判为标题复读
+  const topicBigrams = new Set<string>();
+  for (let i = 0; i < normTopic.length - 1; i++) {
+    topicBigrams.add(normTopic.slice(i, i + 2));
+  }
+  if (topicBigrams.size < 3) return false;
+  let overlap = 0;
+  const sentTotal = Math.max(1, normSent.length - 1);
+  for (let i = 0; i < normSent.length - 1; i++) {
+    if (topicBigrams.has(normSent.slice(i, i + 2))) overlap++;
+  }
+  return overlap / sentTotal >= 0.62 && normSent.length - overlap < 14;
+}
+
+/**
  * 构建完整的主题事实档案（TopicDossier）：
  * 1. 纠偏赛道与细分子领域
  * 2. 清洗标题/摘要噪声并可选抓取原文网页核心事实句
@@ -554,18 +869,25 @@ export async function buildTopicDossier(params: {
   fetchWebArticle?: boolean;
 }): Promise<TopicDossier> {
   const rawTopic = params.topic.trim();
-  const cleanTopic = rawTopic.replace(PUBLISHER_SUFFIX_REGEX, '').replace(/\s+/g, ' ').trim();
+  const cleanTopic = stripMediaEditorialNotes(rawTopic.replace(PUBLISHER_SUFFIX_REGEX, ''))
+    .replace(/\s+/g, ' ')
+    .trim();
   const rawSummary = params.summary?.trim() ?? '';
   const cleanSummary = cleanTextFragment(rawSummary);
 
   const pillar = normalizePillarForTopic(cleanTopic, params.requestedPillar, cleanSummary);
   const subDomain = detectFineSubDomain(cleanTopic, cleanSummary, pillar);
 
-  // 可选抓取原文网页补充事实句（默认当有 URL 时启用，超时 4.5s 自动降级）
-  const articleSentences =
-    params.fetchWebArticle !== false && params.sourceUrl
-      ? await fetchArticleFactSentences(params.sourceUrl)
-      : [];
+  // 自动反查 cachedTopics 补全 sourceUrl（解决手动粘贴标题漏抓真机图和后半段干货！）
+  const resolvedSourceUrl = resolveAutoSourceUrlFromCache(cleanTopic, params.sourceUrl);
+
+  // 可选抓取原文网页补充事实句与高清产品配图（默认当有 URL 时启用，超时 5s 自动降级）
+  const articleContent =
+    params.fetchWebArticle !== false && resolvedSourceUrl
+      ? await fetchArticleContent(resolvedSourceUrl)
+      : { sentences: [], images: [] };
+  const articleSentences = articleContent.sentences;
+  const articleImages = articleContent.images;
 
   const summarySentences = splitIntoFactSentences(cleanSummary);
   // 合并并去重事实句，优先保留信息密度高（含数字/实体/因果词）的句子
@@ -576,30 +898,31 @@ export async function buildTopicDossier(params: {
   allCandidates.forEach((sent, idx) => {
     const norm = sent.replace(/[\s，,。；;：:]/g, '').toLowerCase();
     if (seen.has(norm)) return;
-    // 跳过几乎和标题一模一样的句子
-    if (norm === cleanTopic.replace(/[\s，,。；;：:]/g, '').toLowerCase()) return;
+    // 跳过标题复读或含未清理栏目竖杠的碎片（如 "视频丨xxx"）
+    if (/[丨｜]/.test(sent) || isHeadlineEcho(sent, cleanTopic)) return;
     seen.add(norm);
 
     let score = idx < summarySentences.length ? 12 : 8;
-    if (/\d+/.test(sent)) score += 6;
-    if (/基于|通过|采用|搭载|实现|达到|突破|相比|由于|导致|同比|高于|低于|建立|驻扎|孤守|证明|发现/.test(sent)) {
+    if (hasRealQuantitativeMetric(sent)) score += 7;
+    if (/基于|通过|采用|搭载|实现|达到|突破|相比|由于|导致|同比|高于|低于|建立|驻扎|孤守|证明|发现|核准|正式|投运|并网|发射|意味着|解决|降低|提升/.test(sent)) {
       score += 5;
     }
-    if (sent.length >= 18 && sent.length <= 75) score += 4;
+    if (sent.length >= 22 && sent.length <= 105) score += 4;
     scored.push({ text: sent, score, order: idx });
   });
 
-  // 先按信息密度选出 Top 8，再恢复原文叙事顺序（保证镜头之间循序渐进）
+  // 先按信息密度选出 Top 12，再严格恢复原文叙事顺序（保证上下句因果连贯、不跳脱）
   let factSentences = [...scored]
     .sort((a, b) => b.score - a.score)
-    .slice(0, 8)
+    .slice(0, 12)
     .sort((a, b) => a.order - b.order)
     .map((x) => x.text);
   if (factSentences.length < 4) {
-    factSentences = expandLongFactSentences(factSentences).slice(0, 8);
+    factSentences = expandLongFactSentences(factSentences).slice(0, 12);
   }
 
-  const combinedText = [cleanTopic, cleanSummary, ...factSentences.slice(0, 5)].join('。');
+  const highlights = extractViralHighlights([...factSentences, cleanSummary]);
+  const combinedText = [cleanTopic, cleanSummary, ...factSentences.slice(0, 8)].join('。');
 
   const places = KNOWN_PLACES.filter((p) => combinedText.includes(p)).sort(
     (a, b) => combinedText.indexOf(a) - combinedText.indexOf(b)
@@ -625,9 +948,9 @@ export async function buildTopicDossier(params: {
   const keywords = inferKeywordsForSubDomain(subDomain, combinedText);
 
   let sourceLabel = '公开权威资料与专题档案';
-  if (params.sourceUrl) {
+  if (resolvedSourceUrl) {
     try {
-      const host = new URL(params.sourceUrl).hostname.replace(/^www\./, '');
+      const host = new URL(resolvedSourceUrl).hostname.replace(/^www\./, '');
       sourceLabel = `信息源：${host} · 主题事实拆解`;
     } catch {
       // keep default
@@ -654,6 +977,9 @@ export async function buildTopicDossier(params: {
     primaryMetric: metrics[0] ?? null,
     factSentences,
     sourceArticleUsed: articleSentences.length > 0,
+    resolvedSourceUrl,
+    articleImages,
+    highlights,
     sourceLabel,
     cleanSummary,
     keywords,

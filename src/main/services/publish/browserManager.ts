@@ -7,7 +7,7 @@ const PLATFORM_URLS: Record<PlatformId, { home: string; upload: string; loginInd
   douyin: {
     home: 'https://creator.douyin.com/creator-micro/home',
     upload: 'https://creator.douyin.com/creator-micro/content/upload',
-    loginIndicators: ['发布视频', '作品管理', '首页', '创作者服务平台'],
+    loginIndicators: ['发布视频', '作品管理', '内容管理', '高清发布', '互动管理', '数据中心'],
   },
   bilibili: {
     home: 'https://member.bilibili.com/platform/home',
@@ -47,34 +47,54 @@ export async function launchPlatformContext(platform: PlatformId): Promise<Brows
 export async function isPlatformLoggedIn(page: Page, platform: PlatformId): Promise<boolean> {
   const url = page.url();
   if (platform === 'douyin') {
-    if (url.includes('login') || url.includes('passport')) return false;
-    const text = await page.textContent('body').catch(() => '');
-    return Boolean(text && !text.includes('扫码登录') && PLATFORM_URLS.douyin.loginIndicators.some((k) => text.includes(k)));
+    if (!url || url === 'about:blank' || url.includes('login') || url.includes('passport')) return false;
+    // 未登录落地页停留在根域名 https://creator.douyin.com/ 且含“登录”入口
+    if (/^https?:\/\/creator\.douyin\.com\/?(?:\?.*)?$/i.test(url)) return false;
+    const text = await page.innerText('body').catch(() => '');
+    if (!text) return false;
+    if (text.includes('扫码登录') || text.includes('验证码登录') || text.includes('我是创作者')) return false;
+    return PLATFORM_URLS.douyin.loginIndicators.some((k) => text.includes(k));
   }
   if (url.includes('passport.bilibili.com') || url.includes('login')) return false;
-  const text = await page.textContent('body').catch(() => '');
+  const text = await page.innerText('body').catch(() => '');
   return Boolean(text && PLATFORM_URLS.bilibili.loginIndicators.some((k) => text.includes(k)));
 }
 
 /**
- * 检测是否出现验证码/滑块/短信校验。
+ * 检测是否出现真正可见的验证码/滑块/短信校验弹窗。
+ * 注意：严禁使用 textContent('body')，否则页面隐藏 script/modal 中的“验证码”字样会造成永久误报卡死！
  * 严格遵守合规原则：绝不自动绕过或破解验证码，发现后暂停并交由用户手动处理。
  */
 export async function detectVerificationChallenge(page: Page): Promise<boolean> {
   try {
-    const bodyText = (await page.textContent('body')) ?? '';
-    const keywords = ['滑动拼图', '安全验证', '短信验证', '验证码', '拖动滑块', '请完成验证', '人机验证'];
-    if (keywords.some((k) => bodyText.includes(k))) {
-      return true;
-    }
+    // 1. 仅检测真正可见的验证码组件/iframe
     const captchaSelectors = [
       'iframe[src*="captcha"]',
       '.secsdk-captcha-drag-wrapper',
+      '[class*="secsdk-captcha"]',
       '.geetest_panel',
       '#captcha_container',
     ];
     for (const sel of captchaSelectors) {
-      if ((await page.locator(sel).count()) > 0) return true;
+      const loc = page.locator(sel).first();
+      if ((await loc.count().catch(() => 0)) > 0 && (await loc.isVisible().catch(() => false))) {
+        return true;
+      }
+    }
+
+    // 2. 仅检测页面实际渲染可见文本（innerText，不包含 <script> 和 display:none 隐藏节点）
+    const visibleText = (await page.innerText('body').catch(() => '')) ?? '';
+    const activeChallengePhrases = [
+      '向右拖动滑块',
+      '拖动滑块完成拼图',
+      '请完成下列验证',
+      '请完成安全验证',
+      '滑动拼图完成验证',
+      '请输入短信验证码',
+      '人机验证',
+    ];
+    if (activeChallengePhrases.some((k) => visibleText.includes(k))) {
+      return true;
     }
   } catch {
     // ignore

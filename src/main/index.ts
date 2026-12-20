@@ -14,7 +14,8 @@ import { store } from './store/db';
 import { fetchDailyTopics } from './services/topicService';
 import { checkOllamaHealth } from './services/llmService';
 import { testEdgeTtsConnectivity } from './services/ttsService';
-import { checkFluxHealth } from './services/imageService';
+import { checkFluxHealth, regenerateSingleSceneVisual } from './services/imageService';
+import { runQaCritic } from './services/documentaryPipelineService';
 import {
   cancelProjectProduction,
   createDraftProject,
@@ -214,6 +215,33 @@ function registerIpcHandlers(): void {
   );
   ipcMain.handle('projects:render', (_e, projectId: string, storyboard?: VideoStoryboard) =>
     runProjectRenderPipeline(projectId, storyboard)
+  );
+  ipcMain.handle('projects:auditStoryboard', (_e, storyboard: VideoStoryboard) =>
+    runQaCritic(storyboard)
+  );
+  ipcMain.handle(
+    'projects:regenerateSceneVisual',
+    async (
+      _e,
+      params: {
+        projectId: string;
+        scene: VideoStoryboard['scenes'][number];
+        pillar: PillarId;
+        topic: string;
+        forbiddenConfusions?: string[];
+      }
+    ) => {
+      const settings = store.getSettings();
+      const outDir = path.join(settings.outputDir, params.projectId || 'manual', 'visuals');
+      return regenerateSingleSceneVisual({
+        scene: params.scene,
+        pillar: params.pillar,
+        topic: params.topic,
+        outDir,
+        projectId: params.projectId || 'manual',
+        forbiddenConfusions: params.forbiddenConfusions,
+      });
+    }
   );
   ipcMain.handle('projects:cancel', (_e, projectId?: string) => {
     if (!projectId) {

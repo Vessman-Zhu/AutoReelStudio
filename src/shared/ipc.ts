@@ -8,6 +8,8 @@ import type {
   ProductionMode,
   PublishEvent,
   PublishRecord,
+  QaCriticReport,
+  SceneItem,
   ScheduleConfig,
   TopicCandidate,
   UpdateState,
@@ -46,6 +48,14 @@ export interface AutoReelAPI {
     voiceId?: string;
   }) => Promise<VideoProject>;
   renderProject: (projectId: string, storyboard?: VideoStoryboard) => Promise<VideoProject>;
+  auditStoryboard: (storyboard: VideoStoryboard) => Promise<QaCriticReport>;
+  regenerateSceneVisual: (params: {
+    projectId: string;
+    scene: SceneItem;
+    pillar: PillarId;
+    topic: string;
+    forbiddenConfusions?: string[];
+  }) => Promise<SceneItem>;
   cancelProduction: (projectId?: string) => Promise<{ cancelled: number }>;
   deleteProject: (projectId: string) => Promise<void>;
 

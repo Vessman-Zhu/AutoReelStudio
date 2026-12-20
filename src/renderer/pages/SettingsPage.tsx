@@ -229,7 +229,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <Cpu size={15} /> 可选升级：接入云端大模型（DeepSeek/千问等）或本地 Ollama 进一步提升深度原创度
           </div>
           <p className="text-amber-100/80">
-            未配置 API Key 时已默认启用「原文事实抓取 + 8 镜循序渐进引擎」；若在下方填写兼容 OpenAI 格式的 API Key（或运行
+            未配置 API Key 时已默认启用「原文事实抓取 + 16~20 镜精编快切引擎」；若在下方填写兼容 OpenAI 格式的 API Key（或运行
             <code className="mx-1 px-2 py-0.5 rounded bg-black/50 text-amber-300">
               ollama pull qwen2.5:7b
             </code>
@@ -276,7 +276,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
         <div className="pt-2 border-t border-zinc-800/80 space-y-2.5">
           <div className="text-xs font-semibold text-zinc-200">
-            可选：云端 OpenAI 兼容大模型（优先用于深度原创 8 镜脚本与同步图表，留空则走 Ollama / 零 API 事实引擎）
+            可选：云端 OpenAI 兼容大模型（优先用于深度原创 16~18 镜精编脚本与摄影级分镜提示词，留空则走 Ollama / 零 API 事实引擎）
           </div>
           <div className="grid grid-cols-3 gap-3">
             <div>
@@ -304,6 +304,46 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 value={form.llmApiModel ?? ''}
                 onChange={(e) => setForm({ ...form, llmApiModel: e.target.value })}
                 placeholder="deepseek-chat / qwen-plus"
+                className="w-full px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-700 text-xs text-white"
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* 可选：9:16 电影感写实 AI 生图接口配置（OpenAI Images / SiliconFlow FLUX 兼容） */}
+        <div className="rounded-xl bg-zinc-950/70 border border-zinc-800 p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="text-xs font-semibold text-sky-300">
+              原生 9:16 电影感写实 AI 生图接口（可选 · 兼容 SiliconFlow FLUX / OpenAI Images）
+            </div>
+            <span className="text-[11px] text-zinc-500">留空则走精准史料检索 + 暗金海图/蓝图动效（零泛风景兜底）</span>
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label className="text-[11px] text-zinc-400 block mb-1">生图 API Base URL</label>
+              <input
+                value={form.imageApiBaseUrl ?? ''}
+                onChange={(e) => setForm({ ...form, imageApiBaseUrl: e.target.value })}
+                placeholder="https://api.siliconflow.cn/v1"
+                className="w-full px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-700 text-xs text-white"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] text-zinc-400 block mb-1">生图 API Key</label>
+              <input
+                type="password"
+                value={form.imageApiKey ?? ''}
+                onChange={(e) => setForm({ ...form, imageApiKey: e.target.value })}
+                placeholder="sk-...（留空不启用）"
+                className="w-full px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-700 text-xs text-white"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] text-zinc-400 block mb-1">生图模型名称</label>
+              <input
+                value={form.imageApiModel ?? ''}
+                onChange={(e) => setForm({ ...form, imageApiModel: e.target.value })}
+                placeholder="black-forest-labs/FLUX.1-schnell"
                 className="w-full px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-700 text-xs text-white"
               />
             </div>

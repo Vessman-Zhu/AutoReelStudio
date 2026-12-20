@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import type { PillarId } from '../../shared/types';
+import type { PillarId, SfxKind } from '../../shared/types';
 import { store } from '../store/db';
 
 const BROWSER_UA =
@@ -315,6 +315,161 @@ function synthesizeFallbackSubDrone(mood: PillarId, filePath: string, durationSe
   return filePath;
 }
 
+/**
+ * v5.0 历史纪实原声低频配乐生成器（彻底淘汰现代轻电音/科技评测风 BGM！）：
+ * 低音大提琴五度铺底 + 柔和古琴/箫泛音点缀 + 极轻毛毡定音鼓呼吸感，44.1kHz 立体声无损 WAV
+ */
+function ensureHistoricalDocumentaryScoreWav(filePath: string, durationSeconds = 72): string {
+  if (fs.existsSync(filePath) && fs.statSync(filePath).size > 2_000_000) return filePath;
+  const sr = 44100;
+  const n = Math.floor(sr * durationSeconds);
+  const L = new Float32Array(n);
+  const R = new Float32Array(n);
+  // D 小调中国五声音阶低沉弦乐和声行进（D2 - Bb1 - C2 - A1）
+  const chordRoots = [73.42, 58.27, 65.41, 55.0];
+  const pentatonicOvertones = [293.66, 329.63, 392.0, 440.0, 523.25];
+  let phaseRoot = 0;
+  let phaseFifth = 0;
+  let phaseOct = 0;
+
+  for (let i = 0; i < n; i++) {
+    const t = i / sr;
+    const chordIdx = Math.floor(t / 6.0) % chordRoots.length;
+    const localBarT = t % 6.0;
+    const root = chordRoots[chordIdx];
+
+    phaseRoot += (2 * Math.PI * root) / sr;
+    phaseFifth += (2 * Math.PI * (root * 1.498)) / sr;
+    phaseOct += (2 * Math.PI * (root * 2.002)) / sr;
+
+    // 柔和弓弦呼吸包络
+    const swell = 0.72 + 0.28 * Math.sin((localBarT / 6.0) * Math.PI);
+    const cello =
+      (Math.sin(phaseRoot) * 0.42 +
+        Math.sin(phaseFifth) * 0.22 +
+        Math.sin(phaseOct) * 0.1) *
+      swell;
+
+    // 每 3 秒轻拨一声古琴/泛音共鸣
+    const pluckT = t % 3.0;
+    const noteFreq = pentatonicOvertones[(Math.floor(t / 3.0) * 3) % pentatonicOvertones.length];
+    const pluckEnv = pluckT < 1.8 ? Math.exp(-pluckT * 2.8) * Math.min(1, pluckT / 0.025) : 0;
+    const guqin =
+      (Math.sin(2 * Math.PI * noteFreq * pluckT) * 0.14 +
+        Math.sin(2 * Math.PI * noteFreq * 2 * pluckT) * 0.05) *
+      pluckEnv;
+
+    // 每 6 秒深沉毛毡定音鼓铺底
+    const drumEnv = localBarT < 0.7 ? Math.exp(-localBarT * 5.2) * Math.min(1, localBarT / 0.02) : 0;
+    const drum = Math.sin(2 * Math.PI * (56 + 18 * Math.exp(-localBarT * 9)) * localBarT) * drumEnv * 0.24;
+
+    const fadeEnds =
+      t < 1.0 ? t : t > durationSeconds - 1.5 ? Math.max(0, (durationSeconds - t) / 1.5) : 1;
+
+    L[i] = Math.tanh((cello + guqin * 0.85 + drum) * 0.9) * 0.58 * fadeEnds;
+    R[i] = Math.tanh((cello * 0.96 + guqin * 1.15 + drum) * 0.9) * 0.58 * fadeEnds;
+  }
+  return writeStereoWav(filePath, L, R, sr);
+}
+
+/**
+ * 2.2s 低沉海浪与木船轻摇环境音效（ocean-waves）
+ */
+function ensureOceanWavesSfxWav(filePath: string): string {
+  if (fs.existsSync(filePath) && fs.statSync(filePath).size > 120_000) return filePath;
+  const sr = 44100;
+  const dur = 2.4;
+  const n = Math.floor(sr * dur);
+  const L = new Float32Array(n);
+  const R = new Float32Array(n);
+  const rand = makeRng(202621);
+  let lpL = 0;
+  let lpR = 0;
+  for (let i = 0; i < n; i++) {
+    const t = i / sr;
+    const env = Math.sin((t / dur) * Math.PI);
+    const alpha = 0.018 + 0.025 * Math.sin(t * 2.1);
+    lpL += alpha * (rand() - lpL);
+    lpR += alpha * (rand() - lpR);
+    const sub = Math.sin(2 * Math.PI * 52 * t) * 0.14;
+    L[i] = Math.tanh((lpL * 2.2 + sub) * env) * 0.52;
+    R[i] = Math.tanh((lpR * 2.2 + sub) * env) * 0.52;
+  }
+  return writeStereoWav(filePath, L, R, sr);
+}
+
+/**
+ * 1.2s 木构/造船敲击与榫卯稳固音效（wood-creak）
+ */
+function ensureWoodCreakSfxWav(filePath: string): string {
+  if (fs.existsSync(filePath) && fs.statSync(filePath).size > 80_000) return filePath;
+  const sr = 44100;
+  const dur = 1.2;
+  const n = Math.floor(sr * dur);
+  const L = new Float32Array(n);
+  const R = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const t = i / sr;
+    const hit1 = t < 0.35 ? Math.exp(-t * 14) * Math.sin(2 * Math.PI * (165 + 45 * Math.exp(-t * 20)) * t) : 0;
+    const t2 = t - 0.28;
+    const hit2 = t2 > 0 && t2 < 0.4 ? Math.exp(-t2 * 16) * Math.sin(2 * Math.PI * 210 * t2) * 0.7 : 0;
+    const val = (hit1 + hit2) * 0.55;
+    L[i] = val;
+    R[i] = val * 0.94;
+  }
+  return writeStereoWav(filePath, L, R, sr);
+}
+
+/**
+ * 1.1s 羊皮海图/古籍竹简翻页声（parchment-flip）
+ */
+function ensureParchmentFlipSfxWav(filePath: string): string {
+  if (fs.existsSync(filePath) && fs.statSync(filePath).size > 80_000) return filePath;
+  const sr = 44100;
+  const dur = 1.1;
+  const n = Math.floor(sr * dur);
+  const L = new Float32Array(n);
+  const R = new Float32Array(n);
+  const rand = makeRng(202623);
+  let lp = 0;
+  let hp = 0;
+  for (let i = 0; i < n; i++) {
+    const t = i / sr;
+    const p = t / dur;
+    const env = Math.sin(p * Math.PI) * Math.exp(-Math.abs(p - 0.38) * 5);
+    const r = rand();
+    lp += 0.14 * (r - lp);
+    hp = lp - hp * 0.72;
+    L[i] = Math.tanh(hp * env * 1.8) * 0.44;
+    R[i] = Math.tanh(hp * env * 1.6) * 0.44;
+  }
+  return writeStereoWav(filePath, L, R, sr);
+}
+
+/**
+ * 1.6s 古黄铜罗盘/编钟微鸣（brass-chime）
+ */
+function ensureBrassChimeSfxWav(filePath: string): string {
+  if (fs.existsSync(filePath) && fs.statSync(filePath).size > 100_000) return filePath;
+  const sr = 44100;
+  const dur = 1.6;
+  const n = Math.floor(sr * dur);
+  const L = new Float32Array(n);
+  const R = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const t = i / sr;
+    const atk = Math.min(1, t / 0.012);
+    const env = Math.exp(-t * 2.6) * atk;
+    const s =
+      Math.sin(2 * Math.PI * 587.33 * t) * 0.45 +
+      Math.sin(2 * Math.PI * 880 * t) * 0.22 +
+      Math.sin(2 * Math.PI * 1174.66 * t) * 0.1;
+    L[i] = s * env * 0.42;
+    R[i] = s * env * 0.45;
+  }
+  return writeStereoWav(filePath, L, R, sr);
+}
+
 export interface CinemaAudioPack {
   bgmPath: string;
   sfxBoomPath?: string;
@@ -323,6 +478,107 @@ export interface CinemaAudioPack {
   sfxImpactPath: string;
   sfxGlitchPath: string;
   sfxDrumPath: string;
+  sfxByKind: Record<SfxKind, string>;
+}
+
+/**
+ * v6.0 现代硬核科技脉冲配乐生成器（112 BPM，彻底告别缓慢哀伤的钢琴挽歌 614.mp3！）：
+ * 温暖模拟低音脉冲 + 克制清脆电子节拍 + 宽广大气科技五度铺底，44.1kHz 立体声无损 WAV
+ */
+function ensureModernTechPulseScoreWav(filePath: string, durationSeconds = 72): string {
+  if (fs.existsSync(filePath) && fs.statSync(filePath).size > 2_000_000) return filePath;
+  const sr = 44100;
+  const n = Math.floor(sr * durationSeconds);
+  const L = new Float32Array(n);
+  const R = new Float32Array(n);
+  const rand = makeRng(202660);
+
+  const bpm = 112;
+  const beatDur = 60 / bpm; // ~0.5357s
+  const stepDur = beatDur / 2; // 8th note pulse
+  // A 小调现代科技和声进行：Am - F - C - G (每 2 小节换一次)
+  const bassRoots = [55.0, 43.65, 65.41, 49.0];
+  const arpSets = [
+    [220.0, 261.63, 329.63, 440.0],
+    [174.61, 220.0, 261.63, 349.23],
+    [196.0, 261.63, 329.63, 392.0],
+    [196.0, 246.94, 293.66, 392.0],
+  ];
+
+  let padPh1 = 0;
+  let padPh2 = 0;
+  let hatHp = 0;
+  let hatLp = 0;
+
+  for (let i = 0; i < n; i++) {
+    const t = i / sr;
+    const barIdx = Math.floor(t / (beatDur * 8)) % bassRoots.length;
+    const root = bassRoots[barIdx];
+    const arp = arpSets[barIdx];
+
+    // 1. 温暖宽广的合成器铺底（不抢人声中频）
+    padPh1 += (2 * Math.PI * (root * 2)) / sr;
+    padPh2 += (2 * Math.PI * (root * 3)) / sr;
+    const padEnv = 0.78 + 0.22 * Math.sin(t * 0.65);
+    const pad = (Math.sin(padPh1) * 0.14 + Math.sin(padPh2) * 0.08) * padEnv;
+
+    // 2. 八分音符低频脉冲贝斯（轻盈推进节奏感）
+    const stepIdx = Math.floor(t / stepDur);
+    const stepT = t % stepDur;
+    const bassEnv = Math.exp(-stepT * 7.5) * Math.min(1, stepT / 0.008);
+    const bass = Math.sin(2 * Math.PI * (root * 2) * stepT) * bassEnv * 0.24;
+
+    // 3. 克制柔和的四拍底鼓（心跳推进感）
+    const beatT = t % beatDur;
+    const kickEnv = beatT < 0.18 ? Math.exp(-beatT * 18) * Math.min(1, beatT / 0.006) : 0;
+    const kick = Math.sin(2 * Math.PI * (52 + 64 * Math.exp(-beatT * 28)) * beatT) * kickEnv * 0.28;
+
+    // 4. 柔和反拍微弱 Hi-hat（提神不吵耳）
+    const offBeatT = (t + beatDur * 0.5) % beatDur;
+    const rawN = rand();
+    hatLp += 0.25 * (rawN - hatLp);
+    hatHp = rawN - hatLp;
+    const hatEnv = offBeatT < 0.045 ? Math.exp(-offBeatT * 75) : 0;
+    const hat = hatHp * hatEnv * 0.032;
+
+    // 5. 极克制的清透五度琶音点缀
+    const arpFreq = arp[stepIdx % arp.length];
+    const arpEnv = Math.exp(-stepT * 6.0) * Math.min(1, stepT / 0.01);
+    const arpNote = Math.sin(2 * Math.PI * arpFreq * stepT) * arpEnv * 0.045;
+
+    const fadeEnds =
+      t < 0.8 ? t / 0.8 : t > durationSeconds - 1.5 ? Math.max(0, (durationSeconds - t) / 1.5) : 1;
+
+    L[i] = Math.tanh((pad + bass + kick + hat + arpNote * 1.1) * 0.95) * 0.56 * fadeEnds;
+    R[i] = Math.tanh((pad * 0.96 + bass + kick + hat * 0.9 + arpNote * 0.85) * 0.95) * 0.56 * fadeEnds;
+  }
+  return writeStereoWav(filePath, L, R, sr);
+}
+
+/**
+ * 0.42s 极简克制转场微风声（彻底取代刺耳的 glitch 怪叫！）
+ */
+function ensureSubtleWhooshWav(filePath: string): string {
+  if (fs.existsSync(filePath) && fs.statSync(filePath).size > 40_000) return filePath;
+  const sr = 44100;
+  const dur = 0.42;
+  const n = Math.floor(sr * dur);
+  const L = new Float32Array(n);
+  const R = new Float32Array(n);
+  const rand = makeRng(202661);
+  let lpL = 0;
+  let lpR = 0;
+  for (let i = 0; i < n; i++) {
+    const p = i / n;
+    const env = Math.pow(Math.sin(p * Math.PI), 1.8);
+    const alpha = 0.025 + 0.09 * Math.sin(p * Math.PI);
+    lpL += alpha * (rand() - lpL);
+    lpR += alpha * (rand() - lpR);
+    const sub = Math.sin(2 * Math.PI * (85 - 32 * p) * (i / sr)) * 0.22;
+    L[i] = Math.tanh((lpL * 1.1 + sub) * env) * 0.36;
+    R[i] = Math.tanh((lpR * 1.1 + sub) * env) * 0.36;
+  }
+  return writeStereoWav(filePath, L, R, sr);
 }
 
 export async function ensureCinemaAudioPack(
@@ -331,18 +587,32 @@ export async function ensureCinemaAudioPack(
 ): Promise<CinemaAudioPack> {
   fs.mkdirSync(outDir, { recursive: true });
 
-  const pool = CURATED_MIXKIT_SCORE_POOLS[mood] ?? CURATED_MIXKIT_SCORE_POOLS['china-tech'];
-  const startIdx = store.nextBgmCursor(mood, pool.length);
-
   let bgmPath: string | null = null;
-  for (let offset = 0; offset < pool.length; offset++) {
-    const idx = (startIdx + offset) % pool.length;
-    const url = pool[idx];
-    const idMatch = url.match(/\/(\d+)\.mp3/);
-    const trackId = idMatch ? idMatch[1] : String(idx);
-    const target = path.join(outDir, `mixkit_score_${trackId}.mp3`);
-    bgmPath = await downloadAudioIfMissing(url, target);
-    if (bgmPath) break;
+
+  // 华夏历史赛道：沉稳大提琴/古琴/定音鼓纪实配乐
+  if (mood === 'huaxia-history') {
+    bgmPath = ensureHistoricalDocumentaryScoreWav(
+      path.join(outDir, 'doc_score_history_cello_v5.wav'),
+      72
+    );
+  } else if (mood === 'china-tech') {
+    // v6.0 硬核科技赛道强制使用 112 BPM 现代科技脉冲配乐（彻底淘汰哀伤钢琴 614.mp3！）
+    bgmPath = ensureModernTechPulseScoreWav(
+      path.join(outDir, 'tech_pulse_score_v6.wav'),
+      72
+    );
+  } else {
+    const pool = CURATED_MIXKIT_SCORE_POOLS[mood] ?? CURATED_MIXKIT_SCORE_POOLS['west-insight'];
+    const startIdx = store.nextBgmCursor(mood, pool.length);
+    for (let offset = 0; offset < pool.length; offset++) {
+      const idx = (startIdx + offset) % pool.length;
+      const url = pool[idx];
+      const idMatch = url.match(/\/(\d+)\.mp3/);
+      const trackId = idMatch ? idMatch[1] : String(idx);
+      const target = path.join(outDir, `mixkit_score_${trackId}.mp3`);
+      bgmPath = await downloadAudioIfMissing(url, target);
+      if (bgmPath) break;
+    }
   }
 
   if (!bgmPath) {
@@ -350,24 +620,37 @@ export async function ensureCinemaAudioPack(
     bgmPath = fs.existsSync(fallback) ? fallback : synthesizeFallbackSubDrone(mood, fallback, 65);
   }
 
-  // v2 丝滑院线级转场音效包（柔化起音/消散尾音，彻底告别生硬断音与刺耳电流声）
   const sfxRiserPath = ensureSilkyRiserWav(path.join(outDir, 'sfx_riser_silky_v2.wav'));
   const sfxImpactPath = ensureSilkySubDropWav(path.join(outDir, 'sfx_sub_drop_silky_v2.wav'));
-  const sfxGlitchPath = ensureSilkyShimmerWav(path.join(outDir, 'sfx_glitch_silky_v2.wav'));
+  const sfxGlitchPath = ensureSubtleWhooshWav(path.join(outDir, 'sfx_subtle_whoosh_v6.wav'));
   const sfxDrumPath = ensureSilkyTimpaniWav(path.join(outDir, 'sfx_drum_silky_v2.wav'));
 
-  const [sfxBoomPath, sfxWhooshPath] = await Promise.all([
-    downloadAudioIfMissing(SFX_URLS.boom, path.join(outDir, 'sfx_cinema_boom.mp3')),
-    downloadAudioIfMissing(SFX_URLS.whoosh, path.join(outDir, 'sfx_cinema_whoosh.mp3')),
-  ]);
+  // v6.0 克制环境与转场音效（科技赛道不再使用刺耳 glitch！）
+  const oceanPath = ensureOceanWavesSfxWav(path.join(outDir, 'sfx_ocean_waves_v5.wav'));
+  const woodPath = ensureWoodCreakSfxWav(path.join(outDir, 'sfx_wood_creak_v5.wav'));
+  const parchmentPath = ensureParchmentFlipSfxWav(path.join(outDir, 'sfx_parchment_flip_v5.wav'));
+  const brassPath = ensureBrassChimeSfxWav(path.join(outDir, 'sfx_brass_chime_v5.wav'));
+
+  const sfxByKind: Record<SfxKind, string> = {
+    'ocean-waves': oceanPath,
+    'wood-creak': woodPath,
+    'parchment-flip': parchmentPath,
+    'brass-chime': brassPath,
+    'deep-drum': sfxDrumPath,
+    'wind-ambience': oceanPath,
+    'sub-whoosh': sfxGlitchPath,
+    'radar-pulse': sfxGlitchPath,
+    'metal-lock': woodPath,
+  };
 
   return {
     bgmPath,
-    sfxBoomPath: sfxBoomPath ?? sfxImpactPath,
-    sfxWhooshPath: sfxWhooshPath ?? undefined,
+    sfxBoomPath: sfxImpactPath,
+    sfxWhooshPath: sfxRiserPath,
     sfxRiserPath,
     sfxImpactPath,
     sfxGlitchPath,
     sfxDrumPath,
+    sfxByKind,
   };
 }

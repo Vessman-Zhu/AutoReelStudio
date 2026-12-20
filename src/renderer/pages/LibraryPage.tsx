@@ -29,7 +29,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
       <div>
         <h1 className="text-2xl font-bold text-white">院线动态短视频成片库</h1>
         <p className="text-sm text-zinc-400 mt-1">
-          8 镜头真实高清动态实拍 + 微软神经网络播音 + 精准情绪电影原声与转场音效，支持一键预览与抖音/B站分发
+          16~20 镜头精编快节奏叙事 + 超清实拍与 1080p 电影级 HTML 动态奇观混剪 + 微软神经网络播音，支持一键预览与抖音/B站分发
         </p>
       </div>
 
@@ -110,10 +110,11 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
                     {hasVideo && (
                       <>
                         <button
-                          onClick={() => onPublish(p.id, 'douyin', 'draft')}
-                          className="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs flex items-center gap-1"
+                          onClick={() => onPublish(p.id, 'douyin', 'publish')}
+                          className="px-2.5 py-1.5 rounded-lg bg-rose-600/90 hover:bg-rose-500 text-white text-xs font-medium flex items-center gap-1"
+                          title="自动上传视频、填充标题与标签并直接发布至抖音"
                         >
-                          <Send size={12} /> 抖音草稿
+                          <Send size={12} /> 发布抖音
                         </button>
                         <button
                           onClick={() => onPublish(p.id, 'bilibili', 'draft')}
